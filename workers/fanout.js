@@ -1,15 +1,80 @@
-// Background worker: add a post ID to each follower’s Redis feed (sorted set).
+// Background worker & cache sync for per-user Redis sorted-set feeds.
 const { pool, redis } = require("../db");
 
+const FEED_TTL_SECONDS = 3600;
+const FEED_MAX_ITEMS = 200;
+
 async function fanOut(postId, userId, ts) {
-  const { rows } = await pool.query("SELECT follower_id FROM follows WHERE following_id=$1", [userId]);
-  const pipe = redis.pipeline();
-  for (const id of [...rows.map((r) => r.follower_id), userId]) {
-    const key = `feed:user:${id}`;
-    pipe.zadd(key, ts, String(postId));
-    pipe.zremrangebyrank(key, 0, -201); // sirf latest 200 posts
+  if (redis.status !== "ready") return;
+  const { rows } = await pool.query(
+    "SELECT follower_id FROM follows WHERE following_id=$1",
+    [userId]
+  );
+  const targets = [...new Set([...rows.map((r) => r.follower_id), userId])];
+  const chunkSize = 500;
+  for (let i = 0; i < targets.length; i += chunkSize) {
+    const pipe = redis.pipeline();
+    for (const id of targets.slice(i, i + chunkSize)) {
+      const key = `feed:user:${id}`;
+      pipe.zadd(key, ts, String(postId));
+      pipe.zremrangebyrank(key, 0, -(FEED_MAX_ITEMS + 1));
+      pipe.expire(key, FEED_TTL_SECONDS);
+    }
+    await pipe.exec();
   }
-  await pipe.exec();
 }
 
-module.exports = { fanOut };
+async function invalidateUserFeed(userId) {
+  if (redis.status !== "ready") return;
+  try {
+    await redis.del(`feed:user:${userId}`);
+  } catch {}
+}
+
+async function rebuildUserFeed(userId) {
+  const { rows } = await pool.query(
+    `SELECT post_id, extract(epoch from created_at) AS ts
+     FROM posts
+     WHERE user_id = $1
+        OR user_id IN (SELECT following_id FROM follows WHERE follower_id = $1)
+     ORDER BY created_at DESC
+     LIMIT $2`,
+    [userId, FEED_MAX_ITEMS]
+  );
+  if (redis.status === "ready") {
+    try {
+      const key = `feed:user:${userId}`;
+      const pipe = redis.pipeline();
+      pipe.del(key);
+      for (const r of rows) {
+        pipe.zadd(key, Number(r.ts), String(r.post_id));
+      }
+      if (rows.length) pipe.expire(key, FEED_TTL_SECONDS);
+      await pipe.exec();
+    } catch {}
+  }
+  return rows.map((r) => r.post_id);
+}
+
+async function removePostFromFeeds(postId, ownerId) {
+  if (redis.status !== "ready") return;
+  try {
+    const { rows } = await pool.query(
+      "SELECT follower_id FROM follows WHERE following_id=$1",
+      [ownerId]
+    );
+    const targets = [...new Set([...rows.map((r) => r.follower_id), ownerId])];
+    const pipe = redis.pipeline();
+    for (const id of targets) {
+      pipe.zrem(`feed:user:${id}`, String(postId));
+    }
+    await pipe.exec();
+  } catch {}
+}
+
+module.exports = {
+  fanOut,
+  invalidateUserFeed,
+  rebuildUserFeed,
+  removePostFromFeeds,
+};

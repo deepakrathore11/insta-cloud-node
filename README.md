@@ -1,37 +1,31 @@
 # InstaCloud
 
-An Instagram-inspired social sharing app built with Node.js, Express, PostgreSQL, Redis, WebSockets, and Cloudinary. The responsive frontend lives in `public/index.html`.
+An Instagram-inspired social sharing app built with Node.js, Express 5, PostgreSQL, Redis, WebSockets, and Cloudinary. The frontend lives in `public/index.html`, `public/styles.css`, and `public/app.js`.
 
 ## Features
 
-- Account registration and login
-- Responsive global photo feed showing recent public posts from every account, with cursor-based loading for older posts
-- Explore page ranked by likes and recency
-- Modern social-media layout
-- Image uploads through signed Cloudinary requests
-- Captions and hashtag extraction
-- Persistent like state, comments, native share links, and hashtag search
-- Real account search, follow/unfollow controls, and suggestions based on active accounts
-- Stories with photo uploads, captions, a viewer, and automatic 24-hour expiry
-- Redis-backed real-time notification infrastructure
-- Mobile-friendly navigation and accessible form controls
+- **Accounts & Auth**: Registration and login with bcrypt password hashing and JWT bearer auth
+- **Feeds**: Discover (global) and Following feeds (Redis sorted-set fan-out with PostgreSQL fallback), double-tap to like, persistent like & bookmark state
+- **User Profiles**: View any user's profile, bio, avatar, post grid, followers/following lists, edit your bio/profile picture, and view saved posts
+- **Real-Time Direct Messages (Chat)**: 1:1 conversations, live WebSocket message delivery, typing indicators, read receipts, unread badges, and sharing posts to chat
+- **24-Hour Stories**: Upload photo stories and view active community stories with progress indicators
+- **Interactions & Search**: Comments (with delete support), hashtag extraction & clickable `#tags`, live search for `@users` and `#hashtags`, and persistent real-time notifications
+- **Image Uploads**: Direct browser-to-Cloudinary uploads via server-signed upload requests
 
 ## Requirements
 
 - Node.js 18 or later
 - PostgreSQL
-- Redis
-- A Cloudinary account
+- Redis (optional for single-instance dev; recommended for rate limiting, feed fan-out, and multi-instance pub/sub)
+- A Cloudinary account (for uploading new photos/stories/avatars)
 
 ## Local setup
 
 1. Copy `.env.example` to `.env`.
 2. Add your PostgreSQL, Redis, Cloudinary, and JWT configuration values.
 3. Install dependencies: `npm install`.
-4. Start the server: `npm start`.
+4. Start the server: `npm start` (or `npm run dev`).
 5. Open `http://localhost:8000`.
-
-For development with automatic restarts, run `npm run dev`.
 
 ## Docker
 
@@ -40,11 +34,6 @@ docker build -t instacloud .
 docker run -p 8000:8000 --env-file .env instacloud
 ```
 
-## Deployment
-
-Deploy the Node.js service on your preferred hosting provider. Set the environment variables from `.env.example` in the provider's secret/environment settings. Do not commit `.env` or credentials to source control.
-
 ## Security notes
 
-Use a strong, unique `JWT_SECRET` in production. Keep database credentials and Cloudinary secrets private, enable HTTPS, and configure CORS for your production domain instead of allowing every origin.
-
+Use a strong, unique `JWT_SECRET` in production (`NODE_ENV=production` rejects missing/default secrets). Set `CORS_ORIGIN` to your production domain(s) and `TRUST_PROXY` to the number of reverse-proxy hops when behind a load balancer.

@@ -1,21 +1,130 @@
+const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
-const { pool } = require("../db");
+const { pool, cloudinary } = require("../db");
 
-const SECRET = process.env.JWT_SECRET || "change-me";
+let SECRET = process.env.JWT_SECRET;
+if (!SECRET || SECRET === "change-me") {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("JWT_SECRET must be set to a strong secret in production.");
+  }
+  SECRET = crypto.randomBytes(32).toString("hex");
+  console.warn("[auth] JWT_SECRET not set; generated an ephemeral secret for this process.");
+}
 
-const sign = (id) => jwt.sign({ sub: String(id) }, SECRET, { expiresIn: `${process.env.TOKEN_MIN || 60}m` });
+const sign = (id) =>
+  jwt.sign({ sub: String(id) }, SECRET, { expiresIn: `${process.env.TOKEN_MIN || 1440}m` });
+
+function parsePositiveInt(value) {
+  if (typeof value === "number") return Number.isInteger(value) && value > 0 ? value : null;
+  if (typeof value !== "string" || !/^\d+$/.test(value.trim())) return null;
+  const num = Number(value.trim());
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
 
 function verifyToken(token) {
-  try { return parseInt(jwt.verify(token, SECRET).sub, 10); } catch { return null; }
+  if (!token || typeof token !== "string") return null;
+  try {
+    const payload = jwt.verify(token, SECRET);
+    return parsePositiveInt(payload.sub);
+  } catch {
+    return null;
+  }
+}
+
+function extractBearer(req) {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== "string") return "";
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : "";
 }
 
 async function auth(req, res, next) {
-  const uid = verifyToken((req.headers.authorization || "").replace("Bearer ", ""));
+  const uid = verifyToken(extractBearer(req));
   if (!uid) return res.status(401).json({ detail: "Invalid or expired token" });
-  const { rows } = await pool.query("SELECT user_id, username FROM users WHERE user_id=$1", [uid]);
+  const { rows } = await pool.query(
+    "SELECT user_id, username, profile_pic_url FROM users WHERE user_id=$1",
+    [uid]
+  );
   if (!rows[0]) return res.status(401).json({ detail: "User not found" });
   req.user = rows[0];
   next();
 }
 
-module.exports = { sign, verifyToken, auth };
+async function optionalAuth(req, _res, next) {
+  const uid = verifyToken(extractBearer(req));
+  if (uid) {
+    const { rows } = await pool.query(
+      "SELECT user_id, username, profile_pic_url FROM users WHERE user_id=$1",
+      [uid]
+    );
+    if (rows[0]) req.user = rows[0];
+  }
+  next();
+}
+
+function validateCloudinaryUrl(rawUrl, transform = "w_800,h_800,c_limit,q_auto,f_auto") {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== "res.cloudinary.com") return null;
+  const cloudName = cloudinary.config().cloud_name;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  // Expected: /<cloud_name>/image/upload/...
+  if (segments.length < 4) return null;
+  if (cloudName && cloudName !== "your-cloud-name" && segments[0] !== cloudName) return null;
+  if (segments[1] !== "image" || segments[2] !== "upload") return null;
+  const normalized = parsed.origin + parsed.pathname;
+  return transform ? normalized.replace("/image/upload/", `/image/upload/${transform}/`) : normalized;
+}
+
+function extractCloudinaryPublicId(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.hostname !== "res.cloudinary.com") return null;
+    const marker = "/image/upload/";
+    const idx = parsed.pathname.indexOf(marker);
+    if (idx === -1) return null;
+    const after = parsed.pathname.slice(idx + marker.length).split("/").filter(Boolean);
+    // Drop optional transform segment (contains comma or known prefix like w_,c_,q_,f_) and version segment (v123456)
+    let start = 0;
+    while (start < after.length) {
+      const seg = after[start];
+      if (/^v\d+$/.test(seg) || seg.includes(",") || /^(w|h|c|q|f|g|e|t)_/.test(seg)) {
+        start++;
+      } else {
+        break;
+      }
+    }
+    if (start >= after.length) return null;
+    const joined = after.slice(start).join("/");
+    return joined.replace(/\.[^/.]+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+async function destroyCloudinaryImage(rawUrl) {
+  const cfg = cloudinary.config();
+  if (!cfg.cloud_name || !cfg.api_key || !cfg.api_secret) return;
+  const publicId = extractCloudinaryPublicId(rawUrl);
+  if (!publicId) return;
+  try {
+    await cloudinary.uploader.destroy(publicId, { resource_type: "image" });
+  } catch {}
+}
+
+module.exports = {
+  sign,
+  verifyToken,
+  auth,
+  optionalAuth,
+  parsePositiveInt,
+  validateCloudinaryUrl,
+  extractCloudinaryPublicId,
+  destroyCloudinaryImage,
+};

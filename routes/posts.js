@@ -1,26 +1,49 @@
-// Posts and timeline feed using signed Cloudinary uploads and a Redis sorted set.
+// Posts, bookmarks, hashtag discovery, and timeline feeds (Redis + PostgreSQL).
 const router = require("express").Router();
 const { pool, redis, cloudinary } = require("../db");
-const { auth } = require("../middleware/auth");
-const { fanOut } = require("../workers/fanout");
+const {
+  auth,
+  optionalAuth,
+  parsePositiveInt,
+  validateCloudinaryUrl,
+  destroyCloudinaryImage,
+} = require("../middleware/auth");
+const { fanOut, rebuildUserFeed, removePostFromFeeds } = require("../workers/fanout");
+const { notifyMentions } = require("./interactions");
+
+const extractTags = (caption) =>
+  [...new Set([...String(caption || "").matchAll(/#(\w+)/g)].map((m) => m[1].toLowerCase()))].sort();
 
 const ser = (p) => ({
-  post_id: p.post_id, username: p.username, profile_pic_url: p.profile_pic_url, image_url: p.image_url, caption: p.caption,
+  post_id: p.post_id,
   user_id: p.user_id,
-  hashtags: p.hashtags || [], likes_count: p.likes_count, created_at: p.created_at,
-  liked_by_me: Boolean(p.liked_by_me), following: Boolean(p.following), comments_count: Number(p.comments_count || 0),
+  username: p.username,
+  profile_pic_url: p.profile_pic_url || "",
+  image_url: p.image_url,
+  caption: p.caption,
+  hashtags: p.hashtags || [],
+  likes_count: Number(p.likes_count || 0),
+  comments_count: Number(p.comments_count || 0),
+  liked_by_me: Boolean(p.liked_by_me),
+  saved_by_me: Boolean(p.saved_by_me),
+  created_at: p.created_at,
 });
 
-const postSelect = `SELECT p.*, u.username, u.profile_pic_url,
-  to_char(p.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
-  EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.post_id AND l.user_id=$1) AS liked_by_me,
-  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id) AS following,
-  (SELECT count(*) FROM comments c WHERE c.post_id=p.post_id)::int AS comments_count
-  FROM posts p JOIN users u USING(user_id)`;
+const POST_SELECT = `
+  SELECT p.*, u.username, u.profile_pic_url,
+    (SELECT count(*) FROM comments c WHERE c.post_id = p.post_id)::int AS comments_count,
+    EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.post_id AND l.user_id = $1) AS liked_by_me,
+    EXISTS(SELECT 1 FROM bookmarks b WHERE b.post_id = p.post_id AND b.user_id = $1) AS saved_by_me
+  FROM posts p
+  JOIN users u USING(user_id)
+`;
 
 // Provide a signed upload so the browser can send images directly to Cloudinary.
-router.get("/posts/upload-signature", auth, (req, res) => {
+router.get("/posts/upload-signature", auth, (_req, res) => {
   const cfg = cloudinary.config();
+  if (!cfg.cloud_name || !cfg.api_key || !cfg.api_secret) {
+    return res.status(503).json({ detail: "Image uploads are not configured on the server." });
+  }
   const params = { timestamp: Math.round(Date.now() / 1000), folder: "instacloud" };
   const signature = cloudinary.utils.api_sign_request(params, cfg.api_secret);
   res.json({ ...params, signature, api_key: cfg.api_key, cloud_name: cfg.cloud_name });
@@ -28,88 +51,179 @@ router.get("/posts/upload-signature", auth, (req, res) => {
 
 router.post("/posts", auth, async (req, res) => {
   const { image_url, caption = "" } = req.body || {};
-  if (!/^https:\/\/res\.cloudinary\.com\//.test(image_url || ""))
-    return res.status(400).json({ detail: "image_url must be a valid Cloudinary URL." });
-  if (typeof caption !== "string" || caption.length > 2200) return res.status(400).json({ detail: "Captions must be 2,200 characters or fewer." });
-  // Limit image dimensions and let Cloudinary optimize quality and format.
-  const url = image_url.replace("/upload/", "/upload/w_800,h_800,c_limit,q_auto,f_auto/");
-  const tags = [...new Set([...caption.matchAll(/#(\w+)/g)].map((m) => m[1].toLowerCase()))].sort();
+  const url = validateCloudinaryUrl(image_url);
+  if (!url) {
+    return res.status(400).json({ detail: "image_url must be a valid Cloudinary upload URL." });
+  }
+  const cleanCaption = String(caption || "").trim().slice(0, 2200);
+  const tags = extractTags(cleanCaption);
+
   const { rows } = await pool.query(
     `INSERT INTO posts(user_id,image_url,caption,hashtags) VALUES($1,$2,$3,$4)
-     RETURNING *, extract(epoch from created_at) AS ts`, [req.user.user_id, url, caption, tags]);
+     RETURNING *, extract(epoch from created_at) AS ts`,
+    [req.user.user_id, url, cleanCaption, tags]
+  );
   const p = rows[0];
-  fanOut(p.post_id, req.user.user_id, Number(p.ts)).catch(() => {}); // Run feed fan-out in the background so the request can return immediately.
-  res.status(201).json(ser({ ...p, username: req.user.username }));
+  fanOut(p.post_id, req.user.user_id, Number(p.ts)).catch(() => {});
+  notifyMentions({
+    text: cleanCaption,
+    actor: req.user,
+    postId: p.post_id,
+    message: "mentioned you in a post",
+  });
+
+  res.status(201).json(
+    ser({
+      ...p,
+      username: req.user.username,
+      profile_pic_url: req.user.profile_pic_url,
+      comments_count: 0,
+      liked_by_me: false,
+      saved_by_me: false,
+    })
+  );
 });
 
 router.get("/feed", auth, async (req, res) => {
-  const limit = Math.min(Math.max(parseInt(req.query.limit || "20", 10) || 20, 1), 50);
-  const before = req.query.before ? String(req.query.before) : null;
-  const beforeId = req.query.before_id ? parseInt(req.query.before_id, 10) : null;
-  if (before && Number.isNaN(Date.parse(before))) return res.status(400).json({ detail: "Invalid feed cursor." });
-  if (req.query.before_id && (!Number.isInteger(beforeId) || beforeId < 1)) return res.status(400).json({ detail: "Invalid feed cursor." });
-  // Global, newest-first public feed. Timestamp cursor pagination prevents duplicate rows while scrolling.
+  const mode = req.query.mode === "following" ? "following" : "all";
+  const limit = Math.min(Math.max(parseInt(req.query.limit || "15", 10) || 15, 1), 50);
+  const offset = Math.max(parseInt(req.query.offset || "0", 10) || 0, 0);
+  const me = req.user.user_id;
+
+  if (mode === "following") {
+    let redisIds = null;
+    if (redis.status === "ready") {
+      try {
+        const key = `feed:user:${me}`;
+        const exists = await redis.exists(key);
+        if (exists) {
+          redisIds = (await redis.zrevrange(key, offset, offset + limit))
+            .map((id) => parseInt(id, 10))
+            .filter((id) => Number.isInteger(id) && id > 0);
+        } else {
+          const allIds = await rebuildUserFeed(me);
+          redisIds = allIds.slice(offset, offset + limit + 1);
+        }
+      } catch {
+        redisIds = null;
+      }
+    }
+
+    if (Array.isArray(redisIds)) {
+      if (!redisIds.length) {
+        return res.json({ source: "redis-following", posts: [], has_more: false, next_offset: offset });
+      }
+      const hasMore = redisIds.length > limit;
+      const pageIds = redisIds.slice(0, limit);
+      const { rows } = await pool.query(
+        `${POST_SELECT} WHERE p.post_id = ANY($2::int[]) ORDER BY p.created_at DESC`,
+        [me, pageIds]
+      );
+      return res.json({
+        source: "redis-following",
+        posts: rows.map(ser),
+        has_more: hasMore,
+        next_offset: offset + rows.length,
+      });
+    }
+
+    const { rows } = await pool.query(
+      `${POST_SELECT}
+       WHERE p.user_id = $1
+          OR p.user_id IN (SELECT following_id FROM follows WHERE follower_id = $1)
+       ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
+      [me, limit + 1, offset]
+    );
+    const hasMore = rows.length > limit;
+    const pageRows = rows.slice(0, limit);
+    return res.json({
+      source: "postgres-following",
+      posts: pageRows.map(ser),
+      has_more: hasMore,
+      next_offset: offset + pageRows.length,
+    });
+  }
+
   const { rows } = await pool.query(
-    `${postSelect}
-     WHERE ($2::timestamptz IS NULL OR (p.created_at,p.post_id) < ($2::timestamptz,$3::int))
-     ORDER BY p.created_at DESC, p.post_id DESC LIMIT $4`, [req.user.user_id, before, beforeId, limit + 1]
+    `${POST_SELECT} ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`,
+    [me, limit + 1, offset]
   );
-  const hasMore = rows.length > limit; if (hasMore) rows.pop();
-  res.json({ source: "postgres-global", posts: rows.map(ser), next_cursor: hasMore ? { created_at: rows[rows.length - 1].cursor_created_at, post_id: rows[rows.length - 1].post_id } : null });
+  const hasMore = rows.length > limit;
+  const pageRows = rows.slice(0, limit);
+  res.json({
+    source: "postgres-global",
+    posts: pageRows.map(ser),
+    has_more: hasMore,
+    next_offset: offset + pageRows.length,
+  });
 });
 
-router.get("/explore", auth, async (req, res) => {
+router.get("/posts/saved", auth, async (req, res) => {
+  const me = req.user.user_id;
   const { rows } = await pool.query(
-    `${postSelect}
-     ORDER BY p.likes_count DESC, p.created_at DESC, p.post_id DESC LIMIT 60`, [req.user.user_id]);
-  res.json({ posts: rows.map(ser) });
-});
-
-router.get("/posts/tag/:tag", auth, async (req, res) => { // This query can use the GIN hashtag index.
-  const { rows } = await pool.query(
-    `${postSelect}
-     WHERE p.hashtags @> ARRAY[$2]::text[] ORDER BY p.created_at DESC LIMIT 30`, [req.user.user_id, req.params.tag.toLowerCase()]);
+    `SELECT p.*, u.username, u.profile_pic_url,
+       (SELECT count(*) FROM comments c WHERE c.post_id = p.post_id)::int AS comments_count,
+       EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.post_id AND l.user_id = $1) AS liked_by_me,
+       true AS saved_by_me
+     FROM bookmarks b
+     JOIN posts p USING(post_id)
+     JOIN users u ON u.user_id = p.user_id
+     WHERE b.user_id = $1
+     ORDER BY b.created_at DESC LIMIT 60`,
+    [me]
+  );
   res.json(rows.map(ser));
 });
 
-router.get("/stories", auth, async (req, res) => {
-  await pool.query("DELETE FROM stories WHERE expires_at <= now()");
+router.get("/posts/tag/:tag", optionalAuth, async (req, res) => {
+  const me = req.user?.user_id || 0;
+  const tag = String(req.params.tag || "").trim().replace(/^#/, "").toLowerCase();
+  if (!tag) return res.status(400).json({ detail: "Hashtag is required." });
   const { rows } = await pool.query(
-    `SELECT s.story_id, s.image_url, s.caption, s.created_at, s.expires_at,
-       u.user_id AS user_id, u.username, u.profile_pic_url
-     FROM stories s JOIN users u USING(user_id)
-     WHERE s.expires_at > now()
-     ORDER BY (s.user_id=$1) DESC, s.created_at DESC`, [req.user.user_id]);
-  const grouped = new Map();
-  for (const story of rows) {
-    if (!grouped.has(story.user_id)) grouped.set(story.user_id, { user_id: story.user_id, username: story.username, profile_pic_url: story.profile_pic_url, stories: [] });
-    grouped.get(story.user_id).stories.push(story);
+    `${POST_SELECT} WHERE p.hashtags @> ARRAY[$2]::text[] ORDER BY p.created_at DESC LIMIT 30`,
+    [me, tag]
+  );
+  res.json(rows.map(ser));
+});
+
+router.get("/posts/:id", optionalAuth, async (req, res) => {
+  const pid = parsePositiveInt(req.params.id);
+  if (!pid) return res.status(400).json({ detail: "Invalid post id." });
+  const me = req.user?.user_id || 0;
+  const { rows } = await pool.query(`${POST_SELECT} WHERE p.post_id = $2`, [me, pid]);
+  if (!rows[0]) return res.status(404).json({ detail: "Post not found" });
+  res.json(ser(rows[0]));
+});
+
+router.patch("/posts/:id", auth, async (req, res) => {
+  const pid = parsePositiveInt(req.params.id);
+  if (!pid) return res.status(400).json({ detail: "Invalid post id." });
+  const caption = String(req.body?.caption ?? "").trim().slice(0, 2200);
+  const tags = extractTags(caption);
+
+  const existing = await pool.query("SELECT user_id FROM posts WHERE post_id=$1", [pid]);
+  if (!existing.rows[0]) return res.status(404).json({ detail: "Post not found" });
+  if (existing.rows[0].user_id !== req.user.user_id) {
+    return res.status(403).json({ detail: "You can only edit your own posts." });
   }
-  res.json([...grouped.values()]);
+
+  await pool.query("UPDATE posts SET caption=$2, hashtags=$3 WHERE post_id=$1", [pid, caption, tags]);
+  const { rows } = await pool.query(`${POST_SELECT} WHERE p.post_id=$2`, [req.user.user_id, pid]);
+  res.json(ser(rows[0]));
 });
 
-router.get("/stories/upload-signature", auth, (req, res) => {
-  const cfg = cloudinary.config();
-  const params = { timestamp: Math.round(Date.now() / 1000), folder: "instacloud/stories" };
-  const signature = cloudinary.utils.api_sign_request(params, cfg.api_secret);
-  res.json({ ...params, signature, api_key: cfg.api_key, cloud_name: cfg.cloud_name });
-});
-
-router.post("/stories", auth, async (req, res) => {
-  const { image_url, caption = "" } = req.body || {};
-  if (!/^https:\/\/res\.cloudinary\.com\//.test(image_url || "")) return res.status(400).json({ detail: "image_url must be a valid Cloudinary URL." });
-  if (typeof caption !== "string" || caption.length > 500) return res.status(400).json({ detail: "Story captions must be 500 characters or fewer." });
-  const { rows } = await pool.query(
-    `INSERT INTO stories(user_id,image_url,caption) VALUES($1,$2,$3)
-     RETURNING story_id,image_url,caption,created_at,expires_at`, [req.user.user_id, image_url, caption.trim()]);
-  res.status(201).json({ ...rows[0], username: req.user.username });
-});
-
-router.delete("/stories/:id", auth, async (req, res) => {
-  const result = await pool.query("DELETE FROM stories WHERE story_id=$1 AND user_id=$2", [parseInt(req.params.id, 10), req.user.user_id]);
-  if (!result.rowCount) return res.status(404).json({ detail: "Story not found." });
-  res.status(204).end();
+router.delete("/posts/:id", auth, async (req, res) => {
+  const pid = parsePositiveInt(req.params.id);
+  if (!pid) return res.status(400).json({ detail: "Invalid post id." });
+  const { rows } = await pool.query("SELECT user_id, image_url FROM posts WHERE post_id=$1", [pid]);
+  if (!rows[0]) return res.status(404).json({ detail: "Post not found" });
+  if (rows[0].user_id !== req.user.user_id) {
+    return res.status(403).json({ detail: "You can only delete your own posts." });
+  }
+  await pool.query("DELETE FROM posts WHERE post_id=$1", [pid]);
+  removePostFromFeeds(pid, req.user.user_id).catch(() => {});
+  destroyCloudinaryImage(rows[0].image_url).catch(() => {});
+  res.json({ deleted: true, post_id: pid });
 });
 
 module.exports = router;
-
