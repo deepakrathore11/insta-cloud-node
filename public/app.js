@@ -11,6 +11,7 @@
   let feedOffset = 0;
   let feedHasMore = false;
   let exploreOffset = 0;
+  let exploreHasMore = false;
   let exploreRequestId = 0;
   let createKind = 'post';
   let previewObjectUrl = null;
@@ -159,7 +160,7 @@
   }
 
   function setActiveView(viewId) {
-    ['authView', 'appView', 'exploreView', 'profileView', 'chatView', 'searchView'].forEach((id) => {
+    ['authView', 'appView', 'profileView', 'chatView', 'searchView'].forEach((id) => {
       $(id).classList.toggle('hidden', id !== viewId);
     });
     const signedIn = viewId !== 'authView';
@@ -176,8 +177,7 @@
   }
 
   function openSearchPage() {
-    setActiveView('searchView');
-    setHashSilently('#search');
+    loadExplore();
     window.setTimeout(() => $('searchPageInput').focus(), 0);
   }
 
@@ -804,9 +804,14 @@
   async function loadExplore(append = false) {
     if (!append) {
       exploreOffset = 0;
+      exploreHasMore = false;
       exploreRequestId += 1;
-      setActiveView('exploreView');
-      setHashSilently('#explore');
+      setActiveView('searchView');
+      $('searchPageInput').value = '';
+      $('searchPageResults').classList.add('hidden');
+      $('exploreGrid').classList.remove('hidden');
+      $('refreshExploreBtn').classList.remove('hidden');
+      setHashSilently('#search');
       $('exploreGrid').replaceChildren();
     }
 
@@ -816,7 +821,7 @@
     $('loadMoreExploreBtn').disabled = true;
     try {
       const data = await api(`/feed?mode=all&limit=30&offset=${exploreOffset}`);
-      if (requestId !== exploreRequestId || location.hash !== '#explore') return;
+      if (requestId !== exploreRequestId || location.hash !== '#search' || $('searchPageInput').value.trim()) return;
 
       if (!append) grid.replaceChildren();
       if (!append && !data.posts.length) {
@@ -828,14 +833,16 @@
         description.textContent = 'New community posts will show up here.';
         empty.append(title, description);
         grid.append(empty);
+        exploreHasMore = false;
         $('exploreMoreWrap').classList.add('hidden');
       } else {
         data.posts.forEach((post) => grid.append(makePostGridTile(post)));
         exploreOffset = data.next_offset ?? (exploreOffset + data.posts.length);
-        $('exploreMoreWrap').classList.toggle('hidden', !data.has_more);
+        exploreHasMore = Boolean(data.has_more);
+        $('exploreMoreWrap').classList.toggle('hidden', !exploreHasMore);
       }
     } catch (err) {
-      if (requestId !== exploreRequestId || location.hash !== '#explore') return;
+      if (requestId !== exploreRequestId || location.hash !== '#search' || $('searchPageInput').value.trim()) return;
       if (append) {
         notify(err.message, true);
       } else {
@@ -852,6 +859,7 @@
         retry.addEventListener('click', () => loadExplore());
         empty.append(title, description, retry);
         grid.replaceChildren(empty);
+        exploreHasMore = false;
         $('exploreMoreWrap').classList.add('hidden');
       }
     } finally {
@@ -1732,6 +1740,19 @@
     const tag = raw.replace(/^[#@]/, '').trim();
     const results = $('searchPageResults');
     results.replaceChildren();
+    if (!raw) {
+      results.classList.add('hidden');
+      $('exploreGrid').classList.remove('hidden');
+      $('refreshExploreBtn').classList.remove('hidden');
+      $('exploreMoreWrap').classList.toggle('hidden', !exploreHasMore);
+      if (!$('exploreGrid').children.length) loadExplore();
+      return;
+    }
+
+    results.classList.remove('hidden');
+    $('exploreGrid').classList.add('hidden');
+    $('exploreMoreWrap').classList.add('hidden');
+    $('refreshExploreBtn').classList.add('hidden');
     if (!tag) {
       showSearchMessage('Search for people or hashtags');
       return;
@@ -2173,7 +2194,6 @@
   $('homeBtn').addEventListener('click', () => loadFeed(feedMode));
   $('mobileHome').addEventListener('click', () => { window.scrollTo({ top: 0, behavior: 'smooth' }); loadFeed(feedMode); });
   $('exploreBtn').addEventListener('click', () => loadExplore());
-  $('mobileExplore').addEventListener('click', () => loadExplore());
   $('footerExplore').addEventListener('click', (e) => { e.preventDefault(); loadExplore(); });
   $('refreshExploreBtn').addEventListener('click', () => loadExplore());
   $('loadMoreExploreBtn').addEventListener('click', () => loadExplore(true));
@@ -2224,7 +2244,7 @@
     } else if (hash === '#chat') {
       await openChatView();
     } else if (hash === '#search') {
-      setActiveView('searchView');
+      await loadExplore();
       $('searchPageInput').focus();
     } else if (hash === '#explore') {
       await loadExplore();

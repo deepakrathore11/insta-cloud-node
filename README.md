@@ -5,7 +5,7 @@ An Instagram-inspired social sharing app built with Node.js, Express 5, PostgreS
 ## Features
 
 - **Accounts & Auth**: Registration and login with bcrypt password hashing and JWT bearer auth
-- **Feeds & Explore**: Home offers Discover and Following feeds (Redis sorted-set fan-out with PostgreSQL fallback); Explore presents recent community posts in a browsable grid. Double-tap to like, with persistent like & bookmark state
+- **Feeds & Explore**: Home offers Discover and Following feeds (Redis sorted-set fan-out with PostgreSQL fallback); the combined Search/Explore page pairs live user and hashtag search with a browsable recent-post grid. Double-tap to like, with persistent like & bookmark state
 - **User Profiles**: View any user's profile, bio, avatar, post grid, followers/following lists, edit your bio/profile picture, and view saved posts
 - **Real-Time Direct Messages (Chat)**: 1:1 conversations, live WebSocket message delivery, typing indicators, read receipts, unread badges, and sharing posts to chat
 - **24-Hour Stories**: Upload photo stories and view active community stories with progress indicators
