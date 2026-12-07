@@ -33,6 +33,39 @@
   let suppressHashChange = false;
   let searchTimer = null;
   let searchRequestId = 0;
+  const topbar = document.querySelector('.topbar');
+  let lastScrollY = window.scrollY;
+  let scrollDirection = 0;
+  let scrollDistance = 0;
+
+  window.addEventListener('scroll', () => {
+    const currentScrollY = window.scrollY;
+    const direction = Math.sign(currentScrollY - lastScrollY);
+
+    if (window.innerWidth > 640) {
+      topbar.classList.remove('scroll-hidden');
+      scrollDistance = 0;
+    } else if (currentScrollY <= 8) {
+      topbar.classList.remove('scroll-hidden');
+      scrollDistance = 0;
+    } else if (direction !== 0) {
+      if (direction !== scrollDirection) scrollDistance = 0;
+      scrollDistance += Math.abs(currentScrollY - lastScrollY);
+      if (scrollDistance >= 8) {
+        topbar.classList.toggle('scroll-hidden', direction > 0);
+        scrollDistance = 0;
+      }
+      scrollDirection = direction;
+    }
+
+    lastScrollY = currentScrollY;
+  }, { passive: true });
+
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 640) topbar.classList.remove('scroll-hidden');
+    lastScrollY = window.scrollY;
+    scrollDistance = 0;
+  });
 
   const SVG = {
     heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/>',

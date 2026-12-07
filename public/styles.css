@@ -935,7 +935,8 @@ html.auth-checking #authView { display: none !important; }
   .chat-shell { grid-template-columns: 260px 1fr; margin: 12px; }
 }
 @media (max-width: 640px) {
-  .topbar { height: 56px; }
+  .topbar { height: 56px; transition: transform .18s ease; }
+  .topbar.scroll-hidden { transform: translateY(-100%); pointer-events: none; }
   .topbar-inner { padding: 0 14px; gap: 10px; justify-content: center; }
   .brand { font-size: 23px; }
   .top-actions { display: none; }
@@ -1048,6 +1049,10 @@ html.auth-checking #authView { display: none !important; }
   }
   .mobile-nav .icon-btn { width: 44px; height: 44px; }
   .notice { bottom: calc(68px + env(safe-area-inset-bottom)); }
+}
+
+@media (max-width: 640px) and (prefers-reduced-motion: reduce) {
+  .topbar { transition: none; }
 }
 
 @media (max-width: 360px) {
