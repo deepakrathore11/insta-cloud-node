@@ -128,6 +128,17 @@
     $('mobileNav').classList.toggle('hidden', !signedIn);
     $('topActions').classList.toggle('hidden', !signedIn);
     $('searchWrap').classList.toggle('hidden', !signedIn);
+    closeSearch();
+  }
+
+  function closeSearch() {
+    if (typeof searchTimer !== 'undefined' && searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    if (typeof searchDismissed !== 'undefined') searchDismissed = true;
+    $('searchDropdown')?.classList.add('hidden');
+    $('searchWrap')?.classList.remove('mobile-open');
   }
 
   function setBadge(id, count) {
@@ -173,6 +184,8 @@
         document.querySelectorAll('.msg-row.mine .msg-meta').forEach((el) => {
           if (!el.textContent.includes('Seen')) el.textContent += ' · Seen';
         });
+      } else if (data.type === 'chat:unsent' && data.message_id) {
+        handleUnsentChatMessage(data.message_id);
       }
     });
 
@@ -1334,8 +1347,33 @@
     const meta = document.createElement('div');
     meta.className = 'msg-meta';
     meta.textContent = formatRelative(msg.created_at) + (mine && msg.is_read ? ' · Seen' : '');
+    if (mine) {
+      const unsendBtn = document.createElement('button');
+      unsendBtn.type = 'button';
+      unsendBtn.className = 'msg-unsend';
+      unsendBtn.textContent = 'Unsend';
+      unsendBtn.title = 'Unsend message';
+      unsendBtn.addEventListener('click', async () => {
+        if (!confirm('Unsend this message?')) return;
+        unsendBtn.disabled = true;
+        try {
+          await api(`/messages/${msg.message_id}`, { method: 'DELETE' });
+          handleUnsentChatMessage(msg.message_id);
+        } catch (err) {
+          notify(err.message, true);
+          unsendBtn.disabled = false;
+        }
+      });
+      meta.append(document.createTextNode(' · '), unsendBtn);
+    }
     row.append(meta);
     return row;
+  }
+
+  function handleUnsentChatMessage(messageId) {
+    const row = document.querySelector(`.msg-row[data-msg-id="${messageId}"]`);
+    if (row) row.remove();
+    if (!$('chatView').classList.contains('hidden')) loadConversations();
   }
 
   function appendChatBubble(msg, scroll = true) {
@@ -1409,7 +1447,13 @@
       $('chatPhotoInput').value = '';
       return;
     }
+    if (file.size > 10 * 1024 * 1024) {
+      notify('Photo must be smaller than 10 MB.', true);
+      $('chatPhotoInput').value = '';
+      return;
+    }
     $('chatPhotoBtn').disabled = true;
+    $('chatPhotoBtn').setAttribute('aria-label', 'Uploading photo...');
     try {
       const mediaUrl = await uploadToCloudinary(file);
       const msg = await api(`/messages/with/${activeChatPartner.id}`, {
@@ -1423,6 +1467,7 @@
       notify(err.message, true);
     } finally {
       $('chatPhotoBtn').disabled = false;
+      $('chatPhotoBtn').setAttribute('aria-label', 'Send photo');
       $('chatPhotoInput').value = '';
     }
   });
@@ -1439,21 +1484,28 @@
   });
 
   let chatSearchTimer = null;
+  let chatSearchDismissed = false;
+  let chatSearchRequest = 0;
   $('chatQuickSearch').addEventListener('input', () => {
     clearTimeout(chatSearchTimer);
-    const q = $('chatQuickSearch').value.trim();
+    chatSearchDismissed = false;
+    const q = $('chatQuickSearch').value.trim().replace(/^@/, '');
     const resBox = $('chatQuickResults');
     if (!q) {
       resBox.classList.add('hidden');
+      resBox.replaceChildren();
       return;
     }
+    const requestId = ++chatSearchRequest;
     chatSearchTimer = setTimeout(async () => {
       try {
         const users = await api(`/users/search?q=${encodeURIComponent(q)}`);
+        if (chatSearchDismissed || requestId !== chatSearchRequest) return;
         resBox.replaceChildren();
         const others = users.filter((u) => !me || u.id !== me.id);
         if (!others.length) {
           resBox.classList.add('hidden');
+          resBox.replaceChildren();
           return;
         }
         for (const u of others) {
@@ -1467,6 +1519,7 @@
           item.addEventListener('click', () => {
             resBox.classList.add('hidden');
             $('chatQuickSearch').value = '';
+            chatSearchDismissed = true;
             openChatWithUser(u);
           });
           resBox.append(item);
@@ -1474,6 +1527,21 @@
         resBox.classList.remove('hidden');
       } catch {}
     }, 200);
+  });
+
+  $('chatQuickSearch').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      chatSearchDismissed = true;
+      clearTimeout(chatSearchTimer);
+      $('chatQuickResults').classList.add('hidden');
+      $('chatQuickSearch').blur();
+    } else if (event.key === 'Enter') {
+      const firstResult = $('chatQuickResults').querySelector('.search-item');
+      if (firstResult) {
+        event.preventDefault();
+        firstResult.click();
+      }
+    }
   });
 
   async function openSharePostModal(post) {
@@ -1542,8 +1610,10 @@
 
   // ---- Search Bar (Users + Hashtags) ----
   let searchTimer = null;
+  let searchDismissed = false;
   $('search').addEventListener('input', () => {
     clearTimeout(searchTimer);
+    searchDismissed = false;
     const raw = $('search').value.trim();
     const dd = $('searchDropdown');
     if (!raw) {
@@ -1551,6 +1621,7 @@
       return;
     }
     searchTimer = setTimeout(async () => {
+      if (searchDismissed) return;
       dd.replaceChildren();
       const tag = raw.replace(/^#/, '').replace(/^@/, '');
       if (tag) {
@@ -1559,13 +1630,14 @@
         tagBtn.className = 'search-item';
         tagBtn.textContent = `# Search hashtag #${tag}`;
         tagBtn.addEventListener('click', () => {
-          dd.classList.add('hidden');
+          closeSearch();
           openTagFeed(tag);
         });
         dd.append(tagBtn);
       }
       try {
         const users = await api(`/users/search?q=${encodeURIComponent(tag)}`);
+        if (searchDismissed) return;
         for (const u of users) {
           const item = document.createElement('button');
           item.type = 'button';
@@ -1577,8 +1649,7 @@
           meta.append(strong);
           item.append(meta);
           item.addEventListener('click', () => {
-            dd.classList.add('hidden');
-            $('searchWrap').classList.remove('mobile-open');
+            closeSearch();
             openProfile(u.username);
           });
           dd.append(item);
@@ -1592,15 +1663,29 @@
     if (event.key !== 'Enter') return;
     const raw = $('search').value.trim();
     if (!raw) return;
-    $('searchDropdown').classList.add('hidden');
-    $('searchWrap').classList.remove('mobile-open');
+    closeSearch();
     if (raw.startsWith('@')) openProfile(raw.slice(1));
     else openTagFeed(raw);
   });
 
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      closeSearch();
+      if (document.activeElement === $('search')) $('search').blur();
+    }
+  });
+
   document.addEventListener('click', (event) => {
-    if (!$('searchWrap').contains(event.target)) $('searchDropdown').classList.add('hidden');
+    const clickedSearchIcon = event.target instanceof Element
+      ? event.target.closest('#mobileSearch')
+      : null;
+    if (!$('searchWrap').contains(event.target) && !clickedSearchIcon) {
+      closeSearch();
+    }
     if (!$('chatQuickResults').contains(event.target) && event.target !== $('chatQuickSearch')) {
+      chatSearchDismissed = true;
+      chatSearchRequest += 1;
+      clearTimeout(chatSearchTimer);
       $('chatQuickResults').classList.add('hidden');
     }
   });
@@ -1988,9 +2073,13 @@
   });
 
   $('logoutBtn').addEventListener('click', () => logout());
-  $('mobileSearch').addEventListener('click', () => {
+  $('mobileSearch').addEventListener('click', (event) => {
+    event.stopPropagation();
     $('searchWrap').classList.toggle('mobile-open');
-    if ($('searchWrap').classList.contains('mobile-open')) $('search').focus();
+    if ($('searchWrap').classList.contains('mobile-open')) {
+      searchDismissed = false;
+      $('search').focus();
+    }
   });
 
   // ---- Bootstrap & Hash Routing ----

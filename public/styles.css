@@ -595,6 +595,21 @@ html.auth-checking #authView { display: none !important; }
 .msg-shared-info strong { display: block; margin-bottom: 2px; }
 .msg-shared-info span { color: var(--muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg-meta { font-size: 10px; color: var(--muted); margin-top: 3px; padding: 0 4px; }
+.msg-unsend {
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 10px;
+  padding: 2px 0;
+  opacity: 0;
+  transition: opacity .15s;
+}
+.msg-row.mine:hover .msg-unsend,
+.msg-row.mine:focus-within .msg-unsend,
+.msg-row.mine .msg-unsend:focus-visible {
+  opacity: 1;
+}
+.msg-unsend:hover { color: #c62828; }
 .chat-typing { padding: 4px 18px 8px; font-size: 12px; color: var(--muted); font-style: italic; }
 .chat-emoji-bar {
   display: flex;
@@ -952,6 +967,7 @@ html.auth-checking #authView { display: none !important; }
   .chat-composer .icon-btn { width: 40px; height: 40px; }
   .chat-composer .primary-btn { min-height: 44px; padding: 10px 12px; }
   .chat-input { height: 44px; }
+  .msg-unsend { opacity: 1; min-height: 24px; }
   .chat-empty { padding: 24px 16px; }
   .auth-shell {
     min-height: calc(100dvh - 56px);

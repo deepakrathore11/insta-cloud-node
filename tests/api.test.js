@@ -332,6 +332,13 @@ function createMockDb() {
       return { rows: [], rowCount: follows.delete(`${params[0]}:${params[1]}`) ? 1 : 0 };
     }
 
+    if (s.startsWith("DELETE FROM messages")) {
+      const index = messages.findIndex((m) => m.message_id === params[0] && m.sender_id === params[1]);
+      if (index < 0) return { rows: [], rowCount: 0 };
+      const [deleted] = messages.splice(index, 1);
+      return { rows: [deleted], rowCount: 1 };
+    }
+
     if (s.startsWith("INSERT INTO follows")) {
       follows.add(`${params[0]}:${params[1]}`);
       return { rows: [], rowCount: 1 };
@@ -477,6 +484,17 @@ test("end-to-end API flows: auth, posts, likes, mentions, stories, profiles, and
 
     const unreadAfter = await apiReq("/messages/unread-count", { token: tokenB });
     assert.equal(unreadAfter.data.unread_count, 0);
+
+    const unsend = await apiReq(`/messages/${msg1.data.message_id}`, {
+      method: "DELETE",
+      token: tokenA,
+    });
+    assert.equal(unsend.status, 200);
+    assert.equal(unsend.data.ok, true);
+
+    const unsentThread = await apiReq(`/messages/with/${loginA.data.user.id}`, { token: tokenB });
+    assert.equal(unsentThread.status, 200);
+    assert.equal(unsentThread.data.messages.length, 0);
 
     // 8. Profile & invalid ID validation
     const prof = await apiReq("/users/alice", { token: tokenB });

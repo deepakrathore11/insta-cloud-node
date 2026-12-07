@@ -213,6 +213,35 @@ router.post("/messages/with/:userId", auth, async (req, res) => {
   res.status(201).json(msg);
 });
 
+router.delete("/messages/:messageId", auth, async (req, res) => {
+  const me = req.user.user_id;
+  const messageId = parsePositiveInt(req.params.messageId);
+  if (!messageId) {
+    return res.status(400).json({ detail: "Invalid message id." });
+  }
+
+  const { rows } = await pool.query(
+    `DELETE FROM messages
+     WHERE message_id=$1 AND sender_id=$2
+     RETURNING message_id, sender_id, recipient_id`,
+    [messageId, me]
+  );
+  const deleted = rows[0];
+  if (!deleted) {
+    return res.status(404).json({ detail: "Message not found or cannot be unsent." });
+  }
+
+  const event = {
+    type: "chat:unsent",
+    message_id: deleted.message_id,
+    recipient_id: deleted.recipient_id,
+  };
+  publishUserEvent(deleted.recipient_id, event).catch(() => {});
+  publishUserEvent(me, event).catch(() => {});
+
+  res.json({ ok: true, message_id: deleted.message_id });
+});
+
 router.post("/messages/with/:userId/read", auth, async (req, res) => {
   const me = req.user.user_id;
   const partnerId = parsePositiveInt(req.params.userId);
