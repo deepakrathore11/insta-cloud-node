@@ -23,8 +23,7 @@
     <div class="topbar-inner">
       <a class="brand" id="brandHome" href="#home" aria-label="InstaCloud home">InstaCloud</a>
       <div class="search-wrap hidden" id="searchWrap">
-        <input id="search" class="searchbox" type="search" placeholder="Search @users or #hashtags" aria-label="Search users or hashtags" autocomplete="off">
-        <div id="searchDropdown" class="search-dropdown hidden" role="listbox" aria-label="Search results"></div>
+        <input id="search" class="searchbox" type="search" placeholder="Search @users or #hashtags" aria-label="Open search" autocomplete="off" readonly>
       </div>
       <div class="top-actions hidden" id="topActions">
         <button class="icon-btn" id="homeBtn" title="Home" aria-label="Home">
@@ -180,6 +179,19 @@
           <input class="chat-input" id="chatInput" maxlength="2000" placeholder="Message..." autocomplete="off" aria-label="Message input">
           <button class="primary-btn" id="chatSendBtn" type="submit">Send</button>
         </form>
+      </div>
+    </section>
+  </main>
+
+  <!-- SEARCH VIEW -->
+  <main id="searchView" class="search-page hidden" aria-label="Search">
+    <section class="search-page-panel">
+      <div class="search-page-heading">
+        <h1>Search</h1>
+      </div>
+      <input id="searchPageInput" class="search-page-input" type="search" placeholder="Search @users or #hashtags" aria-label="Search users or hashtags" autocomplete="off">
+      <div id="searchPageResults" class="search-page-results" aria-live="polite">
+        <p class="search-page-hint">Search for people or hashtags</p>
       </div>
     </section>
   </main>

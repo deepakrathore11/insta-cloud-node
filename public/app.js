@@ -28,6 +28,8 @@
   let currentProfileData = null;
   let editingPostTarget = null;
   let suppressHashChange = false;
+  let searchTimer = null;
+  let searchRequestId = 0;
 
   const SVG = {
     heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/>',
@@ -121,24 +123,26 @@
   }
 
   function setActiveView(viewId) {
-    ['authView', 'appView', 'profileView', 'chatView'].forEach((id) => {
+    ['authView', 'appView', 'profileView', 'chatView', 'searchView'].forEach((id) => {
       $(id).classList.toggle('hidden', id !== viewId);
     });
     const signedIn = viewId !== 'authView';
     $('mobileNav').classList.toggle('hidden', !signedIn);
     $('topActions').classList.toggle('hidden', !signedIn);
-    $('searchWrap').classList.toggle('hidden', !signedIn);
+    $('searchWrap').classList.toggle('hidden', !signedIn || viewId === 'searchView');
     closeSearch();
   }
 
   function closeSearch() {
-    if (typeof searchTimer !== 'undefined' && searchTimer) {
-      clearTimeout(searchTimer);
-      searchTimer = null;
-    }
-    if (typeof searchDismissed !== 'undefined') searchDismissed = true;
-    $('searchDropdown')?.classList.add('hidden');
-    $('searchWrap')?.classList.remove('mobile-open');
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    searchRequestId += 1;
+  }
+
+  function openSearchPage() {
+    setActiveView('searchView');
+    setHashSilently('#search');
+    window.setTimeout(() => $('searchPageInput').focus(), 0);
   }
 
   function setBadge(id, count) {
@@ -1608,80 +1612,101 @@
     } catch {}
   }
 
-  // ---- Search Bar (Users + Hashtags) ----
-  let searchTimer = null;
-  let searchDismissed = false;
-  $('search').addEventListener('input', () => {
+  // ---- Search Page (Users + Hashtags) ----
+  function showSearchMessage(message) {
+    const hint = document.createElement('p');
+    hint.className = 'search-page-hint';
+    hint.textContent = message;
+    $('searchPageResults').replaceChildren(hint);
+  }
+
+  function searchPage(query) {
     clearTimeout(searchTimer);
-    searchDismissed = false;
-    const raw = $('search').value.trim();
-    const dd = $('searchDropdown');
-    if (!raw) {
-      dd.classList.add('hidden');
+    const requestId = ++searchRequestId;
+    const raw = query.trim();
+    const tag = raw.replace(/^[#@]/, '').trim();
+    const results = $('searchPageResults');
+    results.replaceChildren();
+    if (!tag) {
+      showSearchMessage('Search for people or hashtags');
       return;
     }
+
+    const tagBtn = document.createElement('button');
+    tagBtn.type = 'button';
+    tagBtn.className = 'search-item search-page-result';
+    tagBtn.textContent = `# Search hashtag #${tag}`;
+    tagBtn.addEventListener('click', () => {
+      closeSearch();
+      openTagFeed(tag);
+    });
+    results.append(tagBtn);
+    const loading = document.createElement('p');
+    loading.className = 'search-page-hint';
+    loading.textContent = 'Searching people...';
+    results.append(loading);
+
     searchTimer = setTimeout(async () => {
-      if (searchDismissed) return;
-      dd.replaceChildren();
-      const tag = raw.replace(/^#/, '').replace(/^@/, '');
-      if (tag) {
-        const tagBtn = document.createElement('button');
-        tagBtn.type = 'button';
-        tagBtn.className = 'search-item';
-        tagBtn.textContent = `# Search hashtag #${tag}`;
-        tagBtn.addEventListener('click', () => {
-          closeSearch();
-          openTagFeed(tag);
-        });
-        dd.append(tagBtn);
-      }
       try {
         const users = await api(`/users/search?q=${encodeURIComponent(tag)}`);
-        if (searchDismissed) return;
-        for (const u of users) {
+        if (requestId !== searchRequestId) return;
+        loading.remove();
+        const others = users.filter((user) => !me || user.id !== me.id);
+        if (!others.length) {
+          const empty = document.createElement('p');
+          empty.className = 'search-page-hint';
+          empty.textContent = 'No accounts found.';
+          results.append(empty);
+          return;
+        }
+        for (const user of others) {
           const item = document.createElement('button');
           item.type = 'button';
-          item.className = 'search-item';
-          item.append(makeAvatar(u.username, u.profile_pic_url, 'small'));
-          const meta = document.createElement('div');
-          const strong = document.createElement('strong');
-          strong.textContent = `@${u.username}`;
-          meta.append(strong);
-          item.append(meta);
+          item.className = 'search-item search-page-result';
+          item.append(makeAvatar(user.username, user.profile_pic_url, 'small'));
+          const name = document.createElement('span');
+          name.textContent = `@${user.username}`;
+          item.append(name);
           item.addEventListener('click', () => {
             closeSearch();
-            openProfile(u.username);
+            openProfile(user.username);
           });
-          dd.append(item);
+          results.append(item);
         }
-      } catch {}
-      dd.classList.remove('hidden');
+      } catch (err) {
+        if (requestId !== searchRequestId) return;
+        loading.textContent = 'Could not load results. Try again.';
+        notify(err.message, true);
+      }
     }, 180);
-  });
+  }
 
+  $('search').addEventListener('click', openSearchPage);
   $('search').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      openSearchPage();
+    }
+  });
+  $('searchPageInput').addEventListener('input', () => searchPage($('searchPageInput').value));
+  $('searchPageInput').addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;
-    const raw = $('search').value.trim();
+    const raw = $('searchPageInput').value.trim();
     if (!raw) return;
     closeSearch();
     if (raw.startsWith('@')) openProfile(raw.slice(1));
-    else openTagFeed(raw);
+    else openTagFeed(raw.replace(/^#/, ''));
   });
 
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !$('searchView').classList.contains('hidden')) {
       closeSearch();
-      if (document.activeElement === $('search')) $('search').blur();
+      setHashSilently('#home');
+      setActiveView('appView');
     }
   });
 
   document.addEventListener('click', (event) => {
-    const clickedSearchIcon = event.target instanceof Element
-      ? event.target.closest('#mobileSearch')
-      : null;
-    if (!$('searchWrap').contains(event.target) && !clickedSearchIcon) {
-      closeSearch();
-    }
     if (!$('chatQuickResults').contains(event.target) && event.target !== $('chatQuickSearch')) {
       chatSearchDismissed = true;
       chatSearchRequest += 1;
@@ -2073,14 +2098,7 @@
   });
 
   $('logoutBtn').addEventListener('click', () => logout());
-  $('mobileSearch').addEventListener('click', (event) => {
-    event.stopPropagation();
-    $('searchWrap').classList.toggle('mobile-open');
-    if ($('searchWrap').classList.contains('mobile-open')) {
-      searchDismissed = false;
-      $('search').focus();
-    }
-  });
+  $('mobileSearch').addEventListener('click', openSearchPage);
 
   // ---- Bootstrap & Hash Routing ----
   async function handleHashRoute() {
@@ -2097,6 +2115,9 @@
       await openChatView(uid > 0 && uid !== me.id ? { id: uid, username: 'loading...', profile_pic_url: '' } : null);
     } else if (hash === '#chat') {
       await openChatView();
+    } else if (hash === '#search') {
+      setActiveView('searchView');
+      $('searchPageInput').focus();
     } else if (hash === '#following') {
       await loadFeed('following');
     } else if (hash.startsWith('#post-')) {
