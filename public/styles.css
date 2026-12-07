@@ -406,6 +406,17 @@ html.auth-checking #authView { display: none !important; }
 .search-page-hint { margin: 18px 10px; color: var(--muted); }
 
 /* Profile View */
+.explore-shell { max-width: 940px; margin: 28px auto 80px; padding: 0 20px; }
+.explore-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.explore-heading h1 { margin: 0 0 4px; font-size: 22px; }
+.explore-heading p { margin: 0; color: var(--muted); }
+.explore-empty { min-height: 220px; display: grid; align-content: center; justify-items: center; }
 .profile-shell { max-width: 940px; margin: 28px auto 80px; padding: 0 20px; }
 .profile-header {
   display: grid;
@@ -767,6 +778,7 @@ html.auth-checking #authView { display: none !important; }
 }
 .modal.modal-compact { width: min(420px, 100%); }
 .modal.modal-post { width: min(640px, 100%); max-height: 90vh; overflow-y: auto; }
+.modal-post .post-header { padding-right: 54px; }
 .modal.modal-scroll { max-height: 90vh; overflow-y: auto; }
 .modal-head {
   display: flex;
@@ -924,7 +936,7 @@ html.auth-checking #authView { display: none !important; }
 }
 @media (max-width: 640px) {
   .topbar { height: 56px; }
-  .topbar-inner { padding: 0 14px; gap: 10px; }
+  .topbar-inner { padding: 0 14px; gap: 10px; justify-content: center; }
   .brand { font-size: 23px; }
   .top-actions { display: none; }
   .search-wrap { display: none; }
@@ -955,6 +967,9 @@ html.auth-checking #authView { display: none !important; }
   .feed-controls { gap: 8px; }
   .feed-controls .text-btn { min-height: 44px; }
   .profile-shell { margin: 8px auto calc(66px + env(safe-area-inset-bottom)); padding: 0; }
+  .explore-shell { margin: 8px auto calc(66px + env(safe-area-inset-bottom)); padding: 0; }
+  .explore-heading { padding: 0 12px; margin-bottom: 12px; }
+  .explore-heading h1 { font-size: 19px; }
   .profile-header { grid-template-columns: 76px minmax(0, 1fr); gap: 12px; padding: 16px 12px; border-left: 0; border-right: 0; border-radius: 0; }
   .avatar.xl { width: 76px; height: 76px; font-size: 28px; }
   .profile-title-row { gap: 8px; margin-bottom: 10px; }

@@ -10,6 +10,8 @@
   let feedMode = 'all';
   let feedOffset = 0;
   let feedHasMore = false;
+  let exploreOffset = 0;
+  let exploreRequestId = 0;
   let createKind = 'post';
   let previewObjectUrl = null;
   let noticeTimer = null;
@@ -17,6 +19,7 @@
   let wsRetryTimer = null;
   let pollFallbackTimer = null;
   let activeChatPartner = null;
+  let chatOpenRequestId = 0;
   let oldestChatMessageId = null;
   let chatHasMore = false;
   let typingSendTimer = null;
@@ -123,7 +126,7 @@
   }
 
   function setActiveView(viewId) {
-    ['authView', 'appView', 'profileView', 'chatView', 'searchView'].forEach((id) => {
+    ['authView', 'appView', 'exploreView', 'profileView', 'chatView', 'searchView'].forEach((id) => {
       $(id).classList.toggle('hidden', id !== viewId);
     });
     const signedIn = viewId !== 'authView';
@@ -765,6 +768,67 @@
     }
   }
 
+  async function loadExplore(append = false) {
+    if (!append) {
+      exploreOffset = 0;
+      exploreRequestId += 1;
+      setActiveView('exploreView');
+      setHashSilently('#explore');
+      $('exploreGrid').replaceChildren();
+    }
+
+    const requestId = exploreRequestId;
+    const grid = $('exploreGrid');
+    grid.setAttribute('aria-busy', 'true');
+    $('loadMoreExploreBtn').disabled = true;
+    try {
+      const data = await api(`/feed?mode=all&limit=30&offset=${exploreOffset}`);
+      if (requestId !== exploreRequestId || location.hash !== '#explore') return;
+
+      if (!append) grid.replaceChildren();
+      if (!append && !data.posts.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state explore-empty';
+        const title = document.createElement('h2');
+        title.textContent = 'Nothing to explore yet';
+        const description = document.createElement('p');
+        description.textContent = 'New community posts will show up here.';
+        empty.append(title, description);
+        grid.append(empty);
+        $('exploreMoreWrap').classList.add('hidden');
+      } else {
+        data.posts.forEach((post) => grid.append(makePostGridTile(post)));
+        exploreOffset = data.next_offset ?? (exploreOffset + data.posts.length);
+        $('exploreMoreWrap').classList.toggle('hidden', !data.has_more);
+      }
+    } catch (err) {
+      if (requestId !== exploreRequestId || location.hash !== '#explore') return;
+      if (append) {
+        notify(err.message, true);
+      } else {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state explore-empty';
+        const title = document.createElement('h2');
+        title.textContent = 'Could not load Explore';
+        const description = document.createElement('p');
+        description.textContent = err.message;
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'primary-btn';
+        retry.textContent = 'Try again';
+        retry.addEventListener('click', () => loadExplore());
+        empty.append(title, description, retry);
+        grid.replaceChildren(empty);
+        $('exploreMoreWrap').classList.add('hidden');
+      }
+    } finally {
+      if (requestId === exploreRequestId) {
+        grid.setAttribute('aria-busy', 'false');
+        $('loadMoreExploreBtn').disabled = false;
+      }
+    }
+  }
+
   async function openTagFeed(tag) {
     const clean = String(tag || '').trim().replace(/^#/, '');
     if (!clean) return;
@@ -971,6 +1035,23 @@
     header.append(avWrap, info);
   }
 
+  function makePostGridTile(post) {
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'grid-tile';
+    tile.dataset.postId = String(post.post_id);
+    const img = document.createElement('img');
+    img.src = post.image_url;
+    img.alt = post.caption || 'Post';
+    img.loading = 'lazy';
+    const overlay = document.createElement('div');
+    overlay.className = 'grid-overlay';
+    overlay.textContent = `♥ ${post.likes_count || 0}   💬 ${post.comments_count || 0}`;
+    tile.append(img, overlay);
+    tile.addEventListener('click', () => openPostDetailModal(post));
+    return tile;
+  }
+
   function renderProfileGrid(posts, isSavedTab) {
     const grid = $('profileGrid');
     grid.replaceChildren();
@@ -988,22 +1069,7 @@
       return;
     }
 
-    for (const post of posts) {
-      const tile = document.createElement('button');
-      tile.type = 'button';
-      tile.className = 'grid-tile';
-      tile.dataset.postId = String(post.post_id);
-      const img = document.createElement('img');
-      img.src = post.image_url;
-      img.alt = post.caption || 'Post';
-      img.loading = 'lazy';
-      const overlay = document.createElement('div');
-      overlay.className = 'grid-overlay';
-      overlay.textContent = `♥ ${post.likes_count || 0}   💬 ${post.comments_count || 0}`;
-      tile.append(img, overlay);
-      tile.addEventListener('click', () => openPostDetailModal(post));
-      grid.append(tile);
-    }
+    for (const post of posts) grid.append(makePostGridTile(post));
   }
 
   document.querySelectorAll('.profile-tab').forEach((tab) => {
@@ -1244,6 +1310,7 @@
   }
 
   async function openChatWithUser(user) {
+    const requestId = ++chatOpenRequestId;
     setActiveView('chatView');
     setHashSilently(`#chat/${user.id}`);
     activeChatPartner = user;
@@ -1258,6 +1325,11 @@
 
     try {
       const data = await api(`/messages/with/${user.id}?limit=40`);
+      if (
+        requestId !== chatOpenRequestId ||
+        activeChatPartner?.id !== user.id ||
+        $('chatView').classList.contains('hidden')
+      ) return;
       activeChatPartner = data.partner;
       renderChatThreadHead(data.partner);
       const box = $('chatMessages');
@@ -1270,7 +1342,7 @@
       await Promise.all([loadConversations(), refreshUnreadCounts()]);
       $('chatInput').focus();
     } catch (err) {
-      notify(err.message, true);
+      if (requestId === chatOpenRequestId) notify(err.message, true);
     }
   }
 
@@ -2067,8 +2139,11 @@
   $('brandHome').addEventListener('click', (e) => { e.preventDefault(); if (me) loadFeed('all'); });
   $('homeBtn').addEventListener('click', () => loadFeed(feedMode));
   $('mobileHome').addEventListener('click', () => { window.scrollTo({ top: 0, behavior: 'smooth' }); loadFeed(feedMode); });
-  $('exploreBtn').addEventListener('click', () => loadFeed('all'));
-  $('footerExplore').addEventListener('click', (e) => { e.preventDefault(); loadFeed('all'); });
+  $('exploreBtn').addEventListener('click', () => loadExplore());
+  $('mobileExplore').addEventListener('click', () => loadExplore());
+  $('footerExplore').addEventListener('click', (e) => { e.preventDefault(); loadExplore(); });
+  $('refreshExploreBtn').addEventListener('click', () => loadExplore());
+  $('loadMoreExploreBtn').addEventListener('click', () => loadExplore(true));
 
   $('createBtn').addEventListener('click', () => openCreate('post'));
   $('mobileCreate').addEventListener('click', () => openCreate('post'));
@@ -2118,6 +2193,8 @@
     } else if (hash === '#search') {
       setActiveView('searchView');
       $('searchPageInput').focus();
+    } else if (hash === '#explore') {
+      await loadExplore();
     } else if (hash === '#following') {
       await loadFeed('following');
     } else if (hash.startsWith('#post-')) {

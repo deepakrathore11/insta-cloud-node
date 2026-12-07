@@ -10,6 +10,7 @@ const {
   sign,
   verifyToken,
   parsePositiveInt,
+  parseNonNegativeInt,
   validateCloudinaryUrl,
   extractCloudinaryPublicId,
 } = require("../middleware/auth");
@@ -356,6 +357,10 @@ test("auth helpers, Cloudinary validation, and public ID extraction", () => {
   assert.equal(parsePositiveInt("0"), null);
   assert.equal(parsePositiveInt("-3"), null);
   assert.equal(parsePositiveInt("12px"), null);
+  assert.equal(parsePositiveInt(Number.MAX_SAFE_INTEGER + 1), null);
+  assert.equal(parseNonNegativeInt("0"), 0);
+  assert.equal(parseNonNegativeInt("12px"), null);
+  assert.equal(parseNonNegativeInt(Number.MAX_SAFE_INTEGER + 1), null);
 
   const token = sign(42);
   assert.equal(verifyToken(token), 42);
@@ -416,6 +421,11 @@ test("end-to-end API flows: auth, posts, likes, mentions, stories, profiles, and
     assert.equal(loginB.status, 200);
     const tokenA = loginA.data.access_token;
     const tokenB = loginB.data.access_token;
+
+    assert.equal((await apiReq("/feed?limit=15posts", { token: tokenA })).status, 400);
+    assert.equal((await apiReq("/feed?offset=9007199254740992", { token: tokenA })).status, 400);
+    assert.equal((await apiReq(`/messages/with/${loginB.data.user.id}?limit=40messages`, { token: tokenA })).status, 400);
+    assert.equal((await apiReq(`/messages/with/${loginB.data.user.id}?before=invalid`, { token: tokenA })).status, 400);
 
     // 2. Change password validation
     assert.equal((await apiReq("/auth/change-password", { method: "POST", token: tokenA, body: { current_password: "wrong", new_password: "newpass1" } })).status, 401);

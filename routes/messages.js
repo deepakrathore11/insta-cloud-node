@@ -1,7 +1,12 @@
 // Direct messaging / real-time 1:1 chat system (text, photos, and shared posts).
 const router = require("express").Router();
 const { pool } = require("../db");
-const { auth, parsePositiveInt, validateCloudinaryUrl } = require("../middleware/auth");
+const {
+  auth,
+  parsePositiveInt,
+  parseNonNegativeInt,
+  validateCloudinaryUrl,
+} = require("../middleware/auth");
 const { publishUserEvent } = require("../realtime");
 
 function serializeMessage(row) {
@@ -84,8 +89,16 @@ router.get("/messages/with/:userId", auth, async (req, res) => {
     return res.status(400).json({ detail: "Invalid chat recipient." });
   }
 
-  const limit = Math.min(Math.max(parseInt(req.query.limit || "40", 10) || 40, 1), 100);
+  const requestedLimit =
+    req.query.limit === undefined || req.query.limit === "" ? 40 : parseNonNegativeInt(req.query.limit);
+  if (requestedLimit === null) {
+    return res.status(400).json({ detail: "Invalid message pagination values." });
+  }
+  const limit = Math.min(Math.max(requestedLimit, 1), 100);
   const beforeId = req.query.before ? parsePositiveInt(req.query.before) : null;
+  if (req.query.before && !beforeId) {
+    return res.status(400).json({ detail: "Invalid message cursor." });
+  }
 
   const partnerRes = await pool.query(
     "SELECT user_id AS id, username, bio, profile_pic_url FROM users WHERE user_id=$1",

@@ -5,6 +5,7 @@ const {
   auth,
   optionalAuth,
   parsePositiveInt,
+  parseNonNegativeInt,
   validateCloudinaryUrl,
   destroyCloudinaryImage,
 } = require("../middleware/auth");
@@ -86,8 +87,14 @@ router.post("/posts", auth, async (req, res) => {
 
 router.get("/feed", auth, async (req, res) => {
   const mode = req.query.mode === "following" ? "following" : "all";
-  const limit = Math.min(Math.max(parseInt(req.query.limit || "15", 10) || 15, 1), 50);
-  const offset = Math.max(parseInt(req.query.offset || "0", 10) || 0, 0);
+  const requestedLimit =
+    req.query.limit === undefined || req.query.limit === "" ? 15 : parseNonNegativeInt(req.query.limit);
+  const offset =
+    req.query.offset === undefined || req.query.offset === "" ? 0 : parseNonNegativeInt(req.query.offset);
+  if (requestedLimit === null || offset === null) {
+    return res.status(400).json({ detail: "Invalid feed pagination values." });
+  }
+  const limit = Math.min(Math.max(requestedLimit, 1), 50);
   const me = req.user.user_id;
 
   if (mode === "following") {

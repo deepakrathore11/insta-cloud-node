@@ -14,11 +14,18 @@ if (!SECRET || SECRET === "change-me") {
 const sign = (id) =>
   jwt.sign({ sub: String(id) }, SECRET, { expiresIn: `${process.env.TOKEN_MIN || 1440}m` });
 
-function parsePositiveInt(value) {
-  if (typeof value === "number") return Number.isInteger(value) && value > 0 ? value : null;
+function parseNonNegativeInt(value) {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
   if (typeof value !== "string" || !/^\d+$/.test(value.trim())) return null;
   const num = Number(value.trim());
-  return Number.isSafeInteger(num) && num > 0 ? num : null;
+  return Number.isSafeInteger(num) ? num : null;
+}
+
+function parsePositiveInt(value) {
+  const num = parseNonNegativeInt(value);
+  return num !== null && num > 0 ? num : null;
 }
 
 function verifyToken(token) {
@@ -124,6 +131,7 @@ module.exports = {
   auth,
   optionalAuth,
   parsePositiveInt,
+  parseNonNegativeInt,
   validateCloudinaryUrl,
   extractCloudinaryPublicId,
   destroyCloudinaryImage,
