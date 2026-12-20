@@ -13,7 +13,7 @@ npm run dev
 This starts:
 
 - Next.js at `http://localhost:3000`
-- Express API at `http://localhost:8000` (`/` redirects to the Next.js app)
+- Express API at `http://localhost:8000` (`/` proxies the Next.js app without changing the browser URL)
 
 An Instagram-inspired social sharing app built with React, Next.js, Node.js, Express 5, PostgreSQL, Redis, WebSockets, and Cloudinary. The React frontend lives in `app/page.js` and `app/globals.css`.
 
@@ -46,7 +46,7 @@ An Instagram-inspired social sharing app built with React, Next.js, Node.js, Exp
 
 Use only one run mode at a time. Stop `npm run dev` before starting `npm start`; both modes use ports 3000 and 8000. `npm start` creates a production build before starting, while `npm run start:runtime` is for an already-built deployment image.
 
-If the frontend uses a different address in deployment, set `FRONTEND_URL` to its public URL and include that origin in `CORS_ORIGIN`. Set `TRUST_PROXY` to the actual number of trusted reverse-proxy hops. The Next.js API rewrite currently targets `http://127.0.0.1:8000`, so the Next.js and Express processes must share a network namespace (as they do in the provided Docker image); a separately hosted API requires a code/config change before deployment. The production database should present a certificate trusted by Node.js; TLS verification is enabled by default for remote PostgreSQL connections. `DB_SSL_REJECT_UNAUTHORIZED=false` is a temporary compatibility option only and weakens server identity checks.
+Set `FRONTEND_PORT` to the internal Next.js port (3000 by default). In deployment, Express listens on the platform-provided `PORT` and proxies page/static requests to Next.js; API and WebSocket requests stay on the same public host. Set `FRONTEND_URL` to the public frontend origin and include it in `CORS_ORIGIN`. Set `TRUST_PROXY` to the actual number of trusted reverse-proxy hops. The Next.js API rewrite currently targets `http://127.0.0.1:8000`, so the Next.js and Express processes must share a network namespace (as they do in the provided Docker image). The production database should present a certificate trusted by Node.js; TLS verification is enabled by default for remote PostgreSQL connections. `DB_SSL_REJECT_UNAUTHORIZED=false` is a temporary compatibility option only and weakens server identity checks.
 
 ## Docker
 

@@ -45,8 +45,8 @@ app.use(
   )
 );
 
-app.use(express.json({ limit: "1mb" }));
-app.use(express.urlencoded({ extended: true }));
+app.use("/api", express.json({ limit: "1mb" }));
+app.use("/api", express.urlencoded({ extended: true }));
 
 const localRateLimits = new Map();
 let lastRateLimitWarning = 0;
@@ -103,9 +103,49 @@ app.use("/api/v1", require("./routes/interactions").router);
 app.use("/api/v1", require("./routes/stories"));
 app.use("/api/v1", require("./routes/messages"));
 app.get("/health", (_req, res) => res.json({ status: "ok" }));
-app.get(["/", "/index.html"], (_req, res) => {
-  res.redirect(process.env.FRONTEND_URL || "http://localhost:3000");
+
+function proxyToFrontend(req, res) {
+  const frontendPort = Number(process.env.FRONTEND_PORT || 3000);
+  if (!Number.isInteger(frontendPort) || frontendPort < 1 || frontendPort > 65535) {
+    return res.status(500).send("Invalid FRONTEND_PORT configuration.");
+  }
+
+  const headers = {
+    ...req.headers,
+    host: req.headers.host || `127.0.0.1:${frontendPort}`,
+    "x-forwarded-host": req.headers.host || `127.0.0.1:${frontendPort}`,
+    "x-forwarded-proto":
+      req.headers["x-forwarded-proto"] || (req.socket.encrypted ? "https" : "http"),
+  };
+  const proxy = http.request(
+    {
+      hostname: "127.0.0.1",
+      port: frontendPort,
+      path: req.originalUrl,
+      method: req.method,
+      headers,
+    },
+    (frontendResponse) => {
+      res.writeHead(frontendResponse.statusCode || 502, frontendResponse.headers);
+      frontendResponse.pipe(res);
+    }
+  );
+  proxy.on("error", (error) => {
+    console.error("[frontend-proxy] Next.js request failed.", error.message);
+    if (!res.headersSent) res.status(502).send("Frontend server unavailable.");
+    else res.destroy();
+  });
+  req.on("aborted", () => proxy.destroy());
+  res.on("close", () => {
+    if (!res.writableEnded) proxy.destroy();
+  });
+  req.pipe(proxy);
+}
+
+app.use("/api", (_req, res) => {
+  res.status(404).json({ detail: "API endpoint not found." });
 });
+app.use(proxyToFrontend);
 
 app.use((err, _req, res, _next) => {
   if (err.type === "entity.parse.failed") {
