@@ -28,7 +28,21 @@ async function invalidateUserFeed(userId) {
   if (redis.status !== "ready") return;
   try {
     await redis.del(`feed:user:${userId}`);
-  } catch {}
+  } catch (error) {
+    console.error("[feed] Failed to invalidate Redis feed.", error);
+  }
+}
+
+async function invalidateUserFeeds(userIds) {
+  if (redis.status !== "ready" || !userIds.length) return;
+  const keys = [...new Set(userIds)].map((userId) => `feed:user:${userId}`);
+  try {
+    for (let i = 0; i < keys.length; i += 500) {
+      await redis.del(...keys.slice(i, i + 500));
+    }
+  } catch (error) {
+    console.error("[feed] Failed to invalidate affected Redis feeds.", error);
+  }
 }
 
 async function rebuildUserFeed(userId) {
@@ -51,7 +65,9 @@ async function rebuildUserFeed(userId) {
       }
       if (rows.length) pipe.expire(key, FEED_TTL_SECONDS);
       await pipe.exec();
-    } catch {}
+    } catch (error) {
+      console.error("[feed] Failed to rebuild Redis feed cache.", error);
+    }
   }
   return rows.map((r) => r.post_id);
 }
@@ -69,12 +85,15 @@ async function removePostFromFeeds(postId, ownerId) {
       pipe.zrem(`feed:user:${id}`, String(postId));
     }
     await pipe.exec();
-  } catch {}
+  } catch (error) {
+    console.error("[feed] Failed to remove post from Redis feeds.", error);
+  }
 }
 
 module.exports = {
   fanOut,
   invalidateUserFeed,
+  invalidateUserFeeds,
   rebuildUserFeed,
   removePostFromFeeds,
 };

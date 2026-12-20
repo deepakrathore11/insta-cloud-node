@@ -11,6 +11,7 @@ const {
   verifyToken,
   parsePositiveInt,
   parseNonNegativeInt,
+  validateCloudinaryMediaUrl,
   validateCloudinaryUrl,
   extractCloudinaryPublicId,
 } = require("../middleware/auth");
@@ -116,9 +117,9 @@ function createMockDb() {
     }
 
     if (s.startsWith("INSERT INTO posts")) {
-      const [user_id, image_url, caption, hashtags] = params;
+      const [user_id, image_url, media_type, caption, hashtags] = params;
       const post_id = seq.post++;
-      const row = { post_id, user_id, image_url, caption, hashtags, likes_count: 0, created_at: new Date().toISOString(), ts: Date.now() / 1000 };
+      const row = { post_id, user_id, image_url, media_type, caption, hashtags, likes_count: 0, created_at: new Date().toISOString(), ts: Date.now() / 1000 };
       posts.set(post_id, row);
       return { rows: [row], rowCount: 1 };
     }
@@ -128,9 +129,9 @@ function createMockDb() {
       return { rows: p ? [{ user_id: p.user_id }] : [], rowCount: p ? 1 : 0 };
     }
 
-    if (s.startsWith("SELECT user_id, image_url FROM posts WHERE post_id=$1")) {
+    if (s.startsWith("SELECT user_id, image_url, media_type FROM posts WHERE post_id=$1")) {
       const p = posts.get(params[0]);
-      return { rows: p ? [{ user_id: p.user_id, image_url: p.image_url }] : [], rowCount: p ? 1 : 0 };
+      return { rows: p ? [{ user_id: p.user_id, image_url: p.image_url, media_type: p.media_type }] : [], rowCount: p ? 1 : 0 };
     }
 
     if (s.startsWith("UPDATE posts SET caption=$2")) {
@@ -373,6 +374,11 @@ test("auth helpers, Cloudinary validation, and public ID extraction", () => {
   assert.equal(extractCloudinaryPublicId(transformed), "instacloud/pic");
   assert.equal(validateCloudinaryUrl("https://evil.example.com/a.jpg"), null);
   assert.equal(validateCloudinaryUrl(`https://res.cloudinary.com/${cloudName}/raw/upload/v1/a.txt`), null);
+  const videoUrl = `https://res.cloudinary.com/${cloudName}/video/upload/v1700000/instacloud/clip.mp4`;
+  const transformedVideo = validateCloudinaryMediaUrl(videoUrl, "video", "c_limit,w_1080,q_auto:good,f_mp4");
+  assert.ok(transformedVideo && transformedVideo.includes("/video/upload/c_limit,w_1080,q_auto:good,f_mp4/"));
+  assert.equal(extractCloudinaryPublicId(transformedVideo), "instacloud/clip");
+  assert.equal(validateCloudinaryMediaUrl(sampleUrl, "video"), null);
 });
 
 test("realtime pubsub fallback delivers events to subscribers", async () => {
@@ -437,6 +443,27 @@ test("end-to-end API flows: auth, posts, likes, mentions, stories, profiles, and
     const created = await apiReq("/posts", { method: "POST", token: tokenA, body: { image_url: imgUrl, caption: "Hello @bob #sunset" } });
     assert.equal(created.status, 201);
     assert.deepEqual(created.data.hashtags, ["sunset"]);
+    assert.equal(created.data.media_type, "image");
+    assert.equal((await apiReq("/posts", {
+      method: "POST",
+      token: tokenA,
+      body: { media_url: imgUrl, media_type: "video" },
+    })).status, 400);
+
+    const videoUrl = `https://res.cloudinary.com/${cloudName}/video/upload/v1/instacloud/clip.mp4`;
+    assert.equal((await apiReq("/posts", {
+      method: "POST",
+      token: tokenA,
+      body: { media_url: videoUrl, media_type: "clip" },
+    })).status, 400);
+    const videoPost = await apiReq("/posts", {
+      method: "POST",
+      token: tokenA,
+      body: { media_url: videoUrl, media_type: "video", caption: "A video post" },
+    });
+    assert.equal(videoPost.status, 201);
+    assert.equal(videoPost.data.media_type, "video");
+    assert.ok(videoPost.data.media_url.includes("/video/upload/c_limit,w_1080,q_auto:good,f_mp4/"));
 
     const edited = await apiReq(`/posts/${created.data.post_id}`, { method: "PATCH", token: tokenA, body: { caption: "Updated @bob #night" } });
     assert.equal(edited.status, 200);
@@ -450,7 +477,8 @@ test("end-to-end API flows: auth, posts, likes, mentions, stories, profiles, and
 
     const feedB = await apiReq("/feed", { token: tokenB });
     assert.equal(feedB.status, 200);
-    assert.equal(feedB.data.posts[0].liked_by_me, true);
+    assert.equal(feedB.data.posts.find((post) => post.post_id === created.data.post_id).liked_by_me, true);
+    assert.equal(feedB.data.posts.find((post) => post.post_id === videoPost.data.post_id).media_type, "video");
 
     // 5. Bob received mention notification and Alice received like notification
     const notifsB = await apiReq("/notifications", { token: tokenB });
@@ -509,7 +537,7 @@ test("end-to-end API flows: auth, posts, likes, mentions, stories, profiles, and
     // 8. Profile & invalid ID validation
     const prof = await apiReq("/users/alice", { token: tokenB });
     assert.equal(prof.status, 200);
-    assert.equal(prof.data.items.length, 1);
+    assert.equal(prof.data.items.length, 2);
     assert.equal((await apiReq("/posts/notanid/like", { method: "POST", token: tokenA })).status, 400);
     assert.equal((await apiReq("/messages/with/notanid", { token: tokenA })).status, 400);
   } finally {

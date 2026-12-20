@@ -5,17 +5,33 @@ const Redis = require("ioredis");
 const cloudinary = require("cloudinary").v2;
 
 const url = process.env.DATABASE_URL || "postgresql://postgres:postgres@localhost:5432/instadb";
-const isLocalDb = /localhost|127\.0\.0\.1/.test(url);
+let dbHostname;
+try {
+  dbHostname = new URL(url).hostname;
+} catch {
+  throw new Error("DATABASE_URL must be a valid PostgreSQL connection URL.");
+}
+const isLocalDb = ["localhost", "127.0.0.1", "[::1]"].includes(dbHostname);
+const sslSetting = process.env.DB_SSL_REJECT_UNAUTHORIZED;
+if (sslSetting !== undefined && !["true", "false"].includes(sslSetting.toLowerCase())) {
+  throw new Error("DB_SSL_REJECT_UNAUTHORIZED must be 'true' or 'false'.");
+}
 const pool = new Pool({
   connectionString: url,
   max: 10,
   ssl: isLocalDb
     ? false
-    : { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === "true" },
+    : { rejectUnauthorized: sslSetting === undefined || sslSetting.toLowerCase() === "true" },
 });
 
 const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379", { maxRetriesPerRequest: 2 });
-redis.on("error", () => {}); // Allow the app to start even if Redis is temporarily unavailable.
+let lastRedisWarning = 0;
+redis.on("error", (error) => {
+  if (Date.now() - lastRedisWarning >= 60000) {
+    lastRedisWarning = Date.now();
+    console.error("[redis] Connection error; using the in-process fallback where available.", error.message);
+  }
+});
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -37,6 +53,7 @@ CREATE TABLE IF NOT EXISTS posts(
   post_id SERIAL PRIMARY KEY,
   user_id INT NOT NULL REFERENCES users ON DELETE CASCADE,
   image_url TEXT NOT NULL,
+  media_type VARCHAR(10) NOT NULL DEFAULT 'image',
   caption TEXT DEFAULT '',
   hashtags TEXT[] DEFAULT '{}',
   likes_count INT NOT NULL DEFAULT 0 CHECK (likes_count >= 0),
@@ -138,6 +155,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_pic_url TEXT DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
 
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS caption TEXT DEFAULT '';
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS media_type VARCHAR(10) NOT NULL DEFAULT 'image';
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS hashtags TEXT[] DEFAULT '{}';
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS likes_count INT NOT NULL DEFAULT 0;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();

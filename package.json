@@ -4,19 +4,28 @@
   "description": "Cloud based Instagram-like social network (Node.js + Express + PostgreSQL + Redis + Cloudinary)",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js",
+    "start": "npm run build && npm run start:runtime",
+    "start:runtime": "concurrently -k \"node server.js\" \"next start -p 3000\"",
+    "dev": "concurrently -k \"node --watch server.js\" \"next dev -p 3000\"",
+    "build": "next build",
     "test": "node --test tests/api.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cloudinary": "^2.5.0",
+    "concurrently": "^10.1.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^5.1.0",
     "ioredis": "^5.4.1",
     "jsonwebtoken": "^9.0.2",
+    "next": "^15.5.31",
     "pg": "^8.13.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "ws": "^8.18.0"
+  },
+  "overrides": {
+    "postcss": "^8.5.35"
   }
 }

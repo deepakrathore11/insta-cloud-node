@@ -10,7 +10,7 @@ const {
   destroyCloudinaryImage,
 } = require("../middleware/auth");
 const { createNotification } = require("./interactions");
-const { invalidateUserFeed } = require("../workers/fanout");
+const { invalidateUserFeed, invalidateUserFeeds } = require("../workers/fanout");
 
 router.get("/me", auth, async (req, res) => {
   const { rows } = await pool.query(
@@ -51,7 +51,9 @@ router.patch("/me", auth, async (req, res) => {
   );
 
   if (profilePicUrl !== undefined && prevPic && prevPic !== profilePicUrl) {
-    destroyCloudinaryImage(prevPic).catch(() => {});
+    destroyCloudinaryImage(prevPic).catch((error) =>
+      console.error("[media] Failed to delete the previous profile image.", error)
+    );
   }
   res.json(rows[0]);
 });
@@ -69,9 +71,19 @@ router.delete("/me", auth, async (req, res) => {
     return res.status(401).json({ detail: "Incorrect password." });
   }
   const pic = rows[0].profile_pic_url;
+  const { rows: followers } = await pool.query(
+    "SELECT follower_id FROM follows WHERE following_id=$1",
+    [req.user.user_id]
+  );
   await pool.query("DELETE FROM users WHERE user_id=$1", [req.user.user_id]);
-  invalidateUserFeed(req.user.user_id).catch(() => {});
-  if (pic) destroyCloudinaryImage(pic).catch(() => {});
+  invalidateUserFeeds([req.user.user_id, ...followers.map((row) => row.follower_id)]).catch((error) =>
+    console.error("[feed] Failed to invalidate feeds affected by account deletion.", error)
+  );
+  if (pic) {
+    destroyCloudinaryImage(pic).catch((error) =>
+      console.error("[media] Failed to delete a removed profile image.", error)
+    );
+  }
   res.json({ deleted: true });
 });
 
@@ -188,7 +200,9 @@ router.post("/:id/follow", auth, async (req, res) => {
     [me, target]
   );
   if (del.rowCount) {
-    invalidateUserFeed(me).catch(() => {});
+    invalidateUserFeed(me).catch((error) =>
+      console.error("[feed] Failed to invalidate feed after unfollow.", error)
+    );
     return res.json({ following: false });
   }
 
@@ -197,13 +211,15 @@ router.post("/:id/follow", auth, async (req, res) => {
       "INSERT INTO follows(follower_id,following_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
       [me, target]
     );
-    invalidateUserFeed(me).catch(() => {});
+    invalidateUserFeed(me).catch((error) =>
+      console.error("[feed] Failed to invalidate feed after follow.", error)
+    );
     createNotification({
       userId: target,
       actor: req.user,
       type: "follow",
       message: "started following you",
-    });
+    }).catch((error) => console.error("[notifications] Failed to create follow notification.", error));
     res.json({ following: true });
   } catch (e) {
     if (e.code === "23503") return res.status(404).json({ detail: "User not found" });

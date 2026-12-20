@@ -6,8 +6,9 @@ const {
   optionalAuth,
   parsePositiveInt,
   parseNonNegativeInt,
+  validateCloudinaryMediaUrl,
   validateCloudinaryUrl,
-  destroyCloudinaryImage,
+  destroyCloudinaryMedia,
 } = require("../middleware/auth");
 const { fanOut, rebuildUserFeed, removePostFromFeeds } = require("../workers/fanout");
 const { notifyMentions } = require("./interactions");
@@ -21,6 +22,8 @@ const ser = (p) => ({
   username: p.username,
   profile_pic_url: p.profile_pic_url || "",
   image_url: p.image_url,
+  media_url: p.image_url,
+  media_type: p.media_type || "image",
   caption: p.caption,
   hashtags: p.hashtags || [],
   likes_count: Number(p.likes_count || 0),
@@ -43,7 +46,7 @@ const POST_SELECT = `
 router.get("/posts/upload-signature", auth, (_req, res) => {
   const cfg = cloudinary.config();
   if (!cfg.cloud_name || !cfg.api_key || !cfg.api_secret) {
-    return res.status(503).json({ detail: "Image uploads are not configured on the server." });
+    return res.status(503).json({ detail: "Media uploads are not configured on the server." });
   }
   const params = { timestamp: Math.round(Date.now() / 1000), folder: "instacloud" };
   const signature = cloudinary.utils.api_sign_request(params, cfg.api_secret);
@@ -51,27 +54,38 @@ router.get("/posts/upload-signature", auth, (_req, res) => {
 });
 
 router.post("/posts", auth, async (req, res) => {
-  const { image_url, caption = "" } = req.body || {};
-  const url = validateCloudinaryUrl(image_url);
+  const { image_url, media_url, media_type = "image", caption = "" } = req.body || {};
+  const sourceUrl = media_url || image_url;
+  if (media_type !== "image" && media_type !== "video") {
+    return res.status(400).json({ detail: "media_type must be image or video." });
+  }
+  const url =
+    media_type === "video"
+      ? validateCloudinaryMediaUrl(sourceUrl, "video", "c_limit,w_1080,q_auto:good,f_mp4")
+      : validateCloudinaryUrl(sourceUrl);
   if (!url) {
-    return res.status(400).json({ detail: "image_url must be a valid Cloudinary upload URL." });
+    return res.status(400).json({
+      detail: `A valid Cloudinary ${media_type} upload URL is required.`,
+    });
   }
   const cleanCaption = String(caption || "").trim().slice(0, 2200);
   const tags = extractTags(cleanCaption);
 
   const { rows } = await pool.query(
-    `INSERT INTO posts(user_id,image_url,caption,hashtags) VALUES($1,$2,$3,$4)
+    `INSERT INTO posts(user_id,image_url,media_type,caption,hashtags) VALUES($1,$2,$3,$4,$5)
      RETURNING *, extract(epoch from created_at) AS ts`,
-    [req.user.user_id, url, cleanCaption, tags]
+    [req.user.user_id, url, media_type, cleanCaption, tags]
   );
   const p = rows[0];
-  fanOut(p.post_id, req.user.user_id, Number(p.ts)).catch(() => {});
+  fanOut(p.post_id, req.user.user_id, Number(p.ts)).catch((error) =>
+    console.error("[feed] Failed to fan out post.", error)
+  );
   notifyMentions({
     text: cleanCaption,
     actor: req.user,
     postId: p.post_id,
     message: "mentioned you in a post",
-  });
+  }).catch((error) => console.error("[notifications] Failed to process post mentions.", error));
 
   res.status(201).json(
     ser({
@@ -130,7 +144,7 @@ router.get("/feed", auth, async (req, res) => {
         source: "redis-following",
         posts: rows.map(ser),
         has_more: hasMore,
-        next_offset: offset + rows.length,
+        next_offset: offset + pageIds.length,
       });
     }
 
@@ -222,14 +236,21 @@ router.patch("/posts/:id", auth, async (req, res) => {
 router.delete("/posts/:id", auth, async (req, res) => {
   const pid = parsePositiveInt(req.params.id);
   if (!pid) return res.status(400).json({ detail: "Invalid post id." });
-  const { rows } = await pool.query("SELECT user_id, image_url FROM posts WHERE post_id=$1", [pid]);
+  const { rows } = await pool.query(
+    "SELECT user_id, image_url, media_type FROM posts WHERE post_id=$1",
+    [pid]
+  );
   if (!rows[0]) return res.status(404).json({ detail: "Post not found" });
   if (rows[0].user_id !== req.user.user_id) {
     return res.status(403).json({ detail: "You can only delete your own posts." });
   }
   await pool.query("DELETE FROM posts WHERE post_id=$1", [pid]);
-  removePostFromFeeds(pid, req.user.user_id).catch(() => {});
-  destroyCloudinaryImage(rows[0].image_url).catch(() => {});
+  removePostFromFeeds(pid, req.user.user_id).catch((error) =>
+    console.error("[feed] Failed to remove a deleted post from cached feeds.", error)
+  );
+  destroyCloudinaryMedia(rows[0].image_url, rows[0].media_type || "image").catch((error) =>
+    console.error("[media] Failed to delete removed post media.", error)
+  );
   res.json({ deleted: true, post_id: pid });
 });
 

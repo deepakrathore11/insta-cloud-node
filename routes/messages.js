@@ -142,7 +142,7 @@ router.get("/messages/with/:userId", auth, async (req, res) => {
       publishUserEvent(partnerId, {
         type: "chat:read",
         reader_id: me,
-      }).catch(() => {});
+      }).catch((error) => console.error("[realtime] Failed to publish read receipt.", error));
     }
   }
 
@@ -220,8 +220,12 @@ router.post("/messages/with/:userId", auth, async (req, res) => {
     recipient_profile_pic_url: partnerRes.rows[0].profile_pic_url || "",
   };
 
-  publishUserEvent(partnerId, { type: "chat:message", message: msg }).catch(() => {});
-  publishUserEvent(me, { type: "chat:message", message: msg }).catch(() => {});
+  publishUserEvent(partnerId, { type: "chat:message", message: msg }).catch((error) =>
+    console.error("[realtime] Failed to deliver message to recipient.", error)
+  );
+  publishUserEvent(me, { type: "chat:message", message: msg }).catch((error) =>
+    console.error("[realtime] Failed to deliver message to sender.", error)
+  );
 
   res.status(201).json(msg);
 });
@@ -249,8 +253,12 @@ router.delete("/messages/:messageId", auth, async (req, res) => {
     message_id: deleted.message_id,
     recipient_id: deleted.recipient_id,
   };
-  publishUserEvent(deleted.recipient_id, event).catch(() => {});
-  publishUserEvent(me, event).catch(() => {});
+  publishUserEvent(deleted.recipient_id, event).catch((error) =>
+    console.error("[realtime] Failed to deliver unsent-message event.", error)
+  );
+  publishUserEvent(me, event).catch((error) =>
+    console.error("[realtime] Failed to deliver unsent-message event to sender.", error)
+  );
 
   res.json({ ok: true, message_id: deleted.message_id });
 });
@@ -269,7 +277,7 @@ router.post("/messages/with/:userId/read", auth, async (req, res) => {
     publishUserEvent(partnerId, {
       type: "chat:read",
       reader_id: me,
-    }).catch(() => {});
+    }).catch((error) => console.error("[realtime] Failed to publish read receipt.", error));
   }
   res.json({ ok: true, updated: result.rowCount });
 });

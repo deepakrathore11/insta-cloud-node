@@ -69,8 +69,13 @@ async function optionalAuth(req, _res, next) {
   next();
 }
 
-function validateCloudinaryUrl(rawUrl, transform = "w_800,h_800,c_limit,q_auto,f_auto") {
+function validateCloudinaryMediaUrl(
+  rawUrl,
+  resourceType,
+  transform = "w_800,h_800,c_limit,q_auto,f_auto"
+) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  if (resourceType !== "image" && resourceType !== "video") return null;
   let parsed;
   try {
     parsed = new URL(rawUrl.trim());
@@ -80,12 +85,18 @@ function validateCloudinaryUrl(rawUrl, transform = "w_800,h_800,c_limit,q_auto,f
   if (parsed.protocol !== "https:" || parsed.hostname !== "res.cloudinary.com") return null;
   const cloudName = cloudinary.config().cloud_name;
   const segments = parsed.pathname.split("/").filter(Boolean);
-  // Expected: /<cloud_name>/image/upload/...
+  // Expected: /<cloud_name>/<resource_type>/upload/...
   if (segments.length < 4) return null;
   if (cloudName && cloudName !== "your-cloud-name" && segments[0] !== cloudName) return null;
-  if (segments[1] !== "image" || segments[2] !== "upload") return null;
+  if (segments[1] !== resourceType || segments[2] !== "upload") return null;
   const normalized = parsed.origin + parsed.pathname;
-  return transform ? normalized.replace("/image/upload/", `/image/upload/${transform}/`) : normalized;
+  return transform
+    ? normalized.replace(`/${resourceType}/upload/`, `/${resourceType}/upload/${transform}/`)
+    : normalized;
+}
+
+function validateCloudinaryUrl(rawUrl, transform = "w_800,h_800,c_limit,q_auto,f_auto") {
+  return validateCloudinaryMediaUrl(rawUrl, "image", transform);
 }
 
 function extractCloudinaryPublicId(rawUrl) {
@@ -93,10 +104,10 @@ function extractCloudinaryPublicId(rawUrl) {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.hostname !== "res.cloudinary.com") return null;
-    const marker = "/image/upload/";
-    const idx = parsed.pathname.indexOf(marker);
-    if (idx === -1) return null;
-    const after = parsed.pathname.slice(idx + marker.length).split("/").filter(Boolean);
+    const marker = /\/(image|video)\/upload\//;
+    const match = marker.exec(parsed.pathname);
+    if (!match) return null;
+    const after = parsed.pathname.slice(match.index + match[0].length).split("/").filter(Boolean);
     // Drop optional transform segment (contains comma or known prefix like w_,c_,q_,f_) and version segment (v123456)
     let start = 0;
     while (start < after.length) {
@@ -116,12 +127,16 @@ function extractCloudinaryPublicId(rawUrl) {
 }
 
 async function destroyCloudinaryImage(rawUrl) {
+  return destroyCloudinaryMedia(rawUrl, "image");
+}
+
+async function destroyCloudinaryMedia(rawUrl, resourceType) {
   const cfg = cloudinary.config();
   if (!cfg.cloud_name || !cfg.api_key || !cfg.api_secret) return;
   const publicId = extractCloudinaryPublicId(rawUrl);
   if (!publicId) return;
   try {
-    await cloudinary.uploader.destroy(publicId, { resource_type: "image" });
+    await cloudinary.uploader.destroy(publicId, { resource_type: resourceType });
   } catch {}
 }
 
@@ -132,7 +147,9 @@ module.exports = {
   optionalAuth,
   parsePositiveInt,
   parseNonNegativeInt,
+  validateCloudinaryMediaUrl,
   validateCloudinaryUrl,
   extractCloudinaryPublicId,
   destroyCloudinaryImage,
+  destroyCloudinaryMedia,
 };

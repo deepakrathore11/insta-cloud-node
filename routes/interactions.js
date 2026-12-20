@@ -6,24 +6,22 @@ const { publishUserEvent } = require("../realtime");
 
 async function createNotification({ userId, actor, type, postId = null, message }) {
   if (!userId || userId === actor.user_id) return;
-  try {
-    const { rows } = await pool.query(
-      `INSERT INTO notifications(user_id, actor_id, type, post_id, message)
-       VALUES($1, $2, $3, $4, $5)
-       RETURNING notification_id, type, post_id, message, is_read, created_at`,
-      [userId, actor.user_id, type, postId, message]
-    );
-    await publishUserEvent(userId, {
-      type: "notification",
-      notification: {
-        ...rows[0],
-        actor_id: actor.user_id,
-        actor_username: actor.username,
-        actor_profile_pic_url: actor.profile_pic_url || "",
-        text: `${actor.username} ${message}`,
-      },
-    });
-  } catch {}
+  const { rows } = await pool.query(
+    `INSERT INTO notifications(user_id, actor_id, type, post_id, message)
+     VALUES($1, $2, $3, $4, $5)
+     RETURNING notification_id, type, post_id, message, is_read, created_at`,
+    [userId, actor.user_id, type, postId, message]
+  );
+  await publishUserEvent(userId, {
+    type: "notification",
+    notification: {
+      ...rows[0],
+      actor_id: actor.user_id,
+      actor_username: actor.username,
+      actor_profile_pic_url: actor.profile_pic_url || "",
+      text: `${actor.username} ${message}`,
+    },
+  });
 }
 
 async function notifyMentions({ text, actor, postId, message }) {
@@ -32,21 +30,19 @@ async function notifyMentions({ text, actor, postId, message }) {
     .filter((u) => u !== actor.username.toLowerCase())
     .slice(0, 10);
   if (!names.length) return;
-  try {
-    const { rows } = await pool.query(
-      "SELECT user_id FROM users WHERE LOWER(username) = ANY($1::text[])",
-      [names]
-    );
-    for (const row of rows) {
-      await createNotification({
-        userId: row.user_id,
-        actor,
-        type: "mention",
-        postId,
-        message,
-      });
-    }
-  } catch {}
+  const { rows } = await pool.query(
+    "SELECT user_id FROM users WHERE LOWER(username) = ANY($1::text[])",
+    [names]
+  );
+  for (const row of rows) {
+    await createNotification({
+      userId: row.user_id,
+      actor,
+      type: "mention",
+      postId,
+      message,
+    });
+  }
 }
 
 router.post("/posts/:id/like", auth, async (req, res) => {
@@ -106,7 +102,7 @@ router.post("/posts/:id/like", auth, async (req, res) => {
       type: "like",
       postId: pid,
       message: "liked your post",
-    });
+    }).catch((error) => console.error("[notifications] Failed to create like notification.", error));
   }
 
   res.json({ liked, likes_count: likesCount });
@@ -152,13 +148,13 @@ router.post("/posts/:id/comments", auth, async (req, res) => {
     type: "comment",
     postId: pid,
     message: "commented on your post",
-  });
+  }).catch((error) => console.error("[notifications] Failed to create comment notification.", error));
   notifyMentions({
     text,
     actor: req.user,
     postId: pid,
     message: "mentioned you in a comment",
-  });
+  }).catch((error) => console.error("[notifications] Failed to process comment mentions.", error));
 
   res.status(201).json({
     comment_id: rows[0].comment_id,

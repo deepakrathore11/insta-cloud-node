@@ -112,7 +112,9 @@ router.delete("/stories/:id", auth, async (req, res) => {
     return res.status(403).json({ detail: "You can only delete your own stories." });
   }
   await pool.query("DELETE FROM stories WHERE story_id=$1", [sid]);
-  destroyCloudinaryImage(rows[0].media_url).catch(() => {});
+  destroyCloudinaryImage(rows[0].media_url).catch((error) =>
+    console.error("[media] Failed to delete removed story media.", error)
+  );
   res.json({ deleted: true, story_id: sid });
 });
 
